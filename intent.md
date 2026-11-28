@@ -258,4 +258,4 @@ All thresholds are **provisional starting points**. They will be recalibrated af
 
 Please confirm the decisions in §4.1, review the assumptions in §4.2 and the provisional targets in §10, assign the roles in §11.3, and resolve the open questions you consider blocking. After that, approve this intent so the specification can be written.
 
-- [ ] Approved by: ____________  Date: ____________
+- [ ] Approved by: Nithin Bharadhwaj  Date: 29-11-2026

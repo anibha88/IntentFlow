@@ -1246,5 +1246,5 @@ OQ2 OCR (from survey data, SRC-03); OQ3 authority hierarchy (expert, Phase 3); O
 
 ## Approval
 
-- [ ] Product owner: ____________  Date: ____________
-- [ ] Technical lead: ____________  Date: ____________
+- [ ] Product owner: Nithin Bharadhwaj  Date: 29-11-2026
+- [ ] Technical lead: Nithin Bharadhwaj  Date: 29-11-2026

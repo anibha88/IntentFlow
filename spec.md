@@ -596,5 +596,5 @@ Intent §11.2 lists project risks. These are additional, design-specific risks.
 
 ## Approval
 
-- [ ] Product owner: ____________  Date: ____________
-- [ ] Technical lead: ____________  Date: ____________
+- [ ] Product owner: Nithin Bharadhwaj  Date: 29-11-2026
+- [ ] Technical lead: Nithin Bharadhwaj  Date: 29-11-2026
