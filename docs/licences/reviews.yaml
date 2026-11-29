@@ -1,0 +1,19 @@
+# Human licence reviews for shipped Python runtime packages (spec S3.2; ADR-0001).
+#
+# `make licences` passes a package that is not on the permissive allowlist only if an
+# entry here approves it for exactly the licence detected now. Only the named reviewer
+# adds or changes an entry, through a reviewed pull request. Never add one on someone's
+# behalf, and never to make CI pass.
+#
+# Entry format (validated by scripts/check_licences.py):
+#
+#   - package: example-package          # distribution name as in uv.lock
+#     licence: MPL-2.0                   # must equal the licence `make licences` detects;
+#                                        # if the package's licence changes, the review
+#                                        # no longer applies and a new one is needed
+#     reviewer: Full Name, role          # a real, named person
+#     date: 2026-12-01                   # ISO date of the review, not in the future
+#     decision: approved                 # approved | rejected
+#     conclusion: >-                     # why, and any obligations the product must meet
+#       Reasoning and obligations.
+reviews: []

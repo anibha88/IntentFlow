@@ -24,4 +24,5 @@ make up       # start PostgreSQL, API, worker and telemetry; API on 127.0.0.1:80
 make help     # all targets
 ```
 
-Status: S0 (engineering foundation). No documents, retrieval or answering yet.
+Status: S0 (engineering foundation), awaiting human acceptance. No documents, retrieval
+or answering yet. Architecture decisions: [docs/adr/](docs/adr/).

@@ -2,11 +2,13 @@
 
 - **Status:** Proposed. The technical lead must record acceptance; see "Decisions awaiting
   approval" below.
-- **Date:** 2026-11-29
+- **Date:** 2026-11-29 (revised 2026-11-30: driver, licence check, interpretations 9,
+  14, 16 and 18–21; audit model moved to ADR-0002)
 - **Deciders:** Technical lead (acceptance pending)
 - **Spec references:** S3.2, S4, S13.1, S16, S17
 - **Plan references:** FND-01 to FND-06, FND-08; decisions D-07, D-08, D-09, D-10, D-13.
   Plan references to "ADR-0" mean this document.
+- **Related:** ADR-0002 (database roles and audit-event integrity)
 
 ## Context
 
@@ -46,7 +48,7 @@ engine is included or assumed.
 | Tool | Choice | Reason | Licence |
 |---|---|---|---|
 | ORM and migrations | SQLAlchemy 2 (typed models), Alembic | Standard for PostgreSQL in Python; versioned migrations; autogenerate used only as a draft and reviewed | MIT |
-| PostgreSQL driver | psycopg 3 (binary) | Recommended SQLAlchemy driver; COPY and server-side cursors for later ingestion | **LGPL-3.0: needs licence review** |
+| PostgreSQL driver | pg8000 1.31 (pure Python), through SQLAlchemy's `postgresql+pg8000` dialect | Replaces psycopg 3, which is LGPL-3.0 and had no licence approval (spec S3.2). See "PostgreSQL driver" below for the trade-offs | BSD-3-Clause (dependencies: scramp MIT-0, python-dateutil BSD-3-Clause, asn1crypto MIT, tzdata Apache-2.0) |
 | Settings | pydantic-settings | Typed validation; Docker secrets support | MIT |
 | Format and lint | Ruff (includes the `G` rules that ban formatted log messages) | One fast tool | MIT |
 | Types | mypy (strict) with the Pydantic plugin | Spec S3.2 | MIT |
@@ -56,9 +58,31 @@ engine is included or assumed.
 | Trace viewer | Jaeger 2.23.0 (in-memory storage) | Accepts OTLP natively | Apache-2.0 |
 | Metrics | Prometheus 3.16.0 | Spec S3.2 | Apache-2.0 |
 | Security tooling (not shipped) | gitleaks, pip-audit, actionlint | Secret, vulnerability and workflow checks | MIT / Apache-2.0 |
+| Licence check | `scripts/check_licences.py`, reviews in `docs/licences/reviews.yaml` | See interpretation 21 | — |
+| Integration test database | One private PostgreSQL container per run (`scripts/run_integration_tests.py`): own Compose project, database name and password, Docker-chosen port | Tests reset the schema, so they must never reach another checkout's or session's database (this happened with a fixed port on 2026-11-30, and only a password mismatch prevented data loss) | — |
 
 Grafana was not chosen: it is AGPL-3.0 and would need licence review (spec S3.2) for no
 S0 benefit.
+
+### PostgreSQL driver
+
+psycopg 3 was replaced by pg8000 because psycopg is LGPL-3.0-only and no authorised
+reviewer had approved it (spec S3.2). The full S0 test suite passes on pg8000. The
+differences, and how each is handled:
+
+| pg8000 behaviour | Handling | Verified by |
+|---|---|---|
+| Every server error is one exception class (`ProgrammingError` through SQLAlchemy); no `IntegrityError` | Classify by SQLSTATE and constraint name with `insuredocs.db.errors.server_error`, which never returns the server's message or detail (the detail of a violation contains the failing row) | `tests/unit/test_db_errors.py`, `tests/integration/test_driver.py`, every constraint test |
+| `timeout` is a socket timeout for the whole connection, not only for connecting | Setting `database_socket_timeout_seconds` (default 30 s); it bounds every network wait, so it is also the longest a single statement may run. Raise it for jobs with long statements | `test_socket_timeout_bounds_every_statement` |
+| A socket timeout raises Python's `TimeoutError`, not a database exception | The engine's `handle_error` hook converts `OSError` into SQLAlchemy `OperationalError` with `connection_invalidated=True`, so callers handle only `SQLAlchemyError` and the pool discards the connection | same test |
+| `pool_pre_ping` (`SELECT 1`) leaves a reused connection inside a transaction it opened implicitly; autocommit (needed for `VACUUM`, `CREATE INDEX CONCURRENTLY`) then fails | A pool `checkout` hook rolls that transaction back; a no-op without a round trip when none is open | `test_reused_pooled_connection_is_outside_a_transaction` (fails without the hook) |
+| After a socket timeout the connection's buffered stream is released only at the next garbage collection (with a `ResourceWarning`) | Accepted: affects only connections that already failed | collected explicitly in the timeout test |
+| Committing a transaction that already failed raises `InterfaceError` (psycopg rolled back silently) | Accepted: stricter. Code must roll back after an error, as SQLAlchemy context managers do | `test_audit_rows_unchanged_after_tampering_attempts` |
+| Pure Python | **Performance not measured.** Ingestion throughput with this driver is measured in Track B (plan SYN-04); reopen this choice if it is a bottleneck | — |
+
+Authentication uses SCRAM-SHA-256 (through scramp). TLS is not used on the local stack's
+private network; enabling it later needs an `ssl_context` in the engine's connect
+arguments.
 
 ## Interpretations made in S0
 
@@ -101,6 +125,16 @@ review; none changes intent.md, spec.md or plan.md.
    Trade-off: reading a chunk's blocks is a join instead of one column read. The
    primary key covers chunk → blocks; `ix_chunk_block_block_id` covers block → chunks
    (citation mapping and the delete check).
+
+   Reading order is deterministic and stable: `(version_id, ordinal)` is unique, every
+   block of a chunk is in the chunk's version (foreign keys), and migration 0004 makes
+   `ordinal` immutable for every role, so a chunk's order cannot change during its
+   lifetime. Migration 0002 copies existing arrays and fails, changing nothing, if an
+   element names a missing block or one from another version or tenant (tested).
+   **Not enforced by the database:** contiguity (no skipped blocks), section boundaries
+   and size limits. Those are chunking-pipeline rules for plan EXT-04, which must test
+   them; `test_database_does_not_enforce_contiguity_or_section_boundaries` records the
+   limit.
 10. **Ingestion outcomes** (`succeeded`, `failed`, `rejected`, `quarantined`) are not
     enumerated in the spec; they follow the terminal states in spec S4.
 11. **Worker in S0** only checks the database and writes a heartbeat. The job queue is
@@ -109,102 +143,75 @@ review; none changes intent.md, spec.md or plan.md.
     adapters of IDX-01 (both S1). It reports that explicitly instead of passing a
     placeholder test.
 13. **Extra modules** not listed in spec S17.1 but named in the plan:
-    `insuredocs/db/`, `insuredocs/telemetry/`, `insuredocs/config.py`; plus
-    `insuredocs/worker.py` for the worker process.
-14. **ADR numbering** (see `docs/adr/README.md`): this file is 0001 because plan FND-08
-    names it so; plan IDX-03's `0001…0003` file names will move to the next free numbers.
+    `insuredocs/db/` (including `roles.py`, `bootstrap.py`, `errors.py`),
+    `insuredocs/telemetry/`, `insuredocs/config.py`; plus `insuredocs/worker.py` for the
+    worker process.
+14. **ADR numbering** (see `docs/adr/README.md`): file numbers are sequential in order
+    of creation, and component ADRs carry the spec name in their title. This file is
+    0001 because plan FND-08 names it so; 0002 is the database-roles ADR. The spec's
+    ADR-1 to ADR-6 take the next free numbers when written. The plan's file references
+    were updated to match (plan.md revision note, 30 November 2026).
 15. **Strict typing applies to the whole package**, tests and scripts, which is stricter
     than plan FND-01 (five core packages).
 16. **Audit events are protected by privilege separation; triggers are a second layer.**
     The earlier wording ("enforcement uses triggers, which also bind the table owner")
     was wrong as a security claim while the application connected as the superuser that
-    owned the tables. A superuser bypasses permission checks and can set
-    `session_replication_role = replica`, which skips ordinary triggers; a table owner
-    can `ALTER TABLE ... DISABLE TRIGGER`. Both were reproduced on 2026-11-29. The model
-    is now described in "Audit event security model" below. This also meets plan FND-05
-    as written ("no update or delete for the application role"), which the trigger-only
-    version did not.
+    owned the tables. Recorded in full, with the exact guarantee and residual risks, in
+    ADR-0002.
 17. **Price file schema** (`config/prices.yaml`): price per million units by provider,
     model and operation, with a source URL. Spec S16.2 does not define the format. The
     file has no entries.
+18. **PostgreSQL driver is pg8000**, not psycopg, for licence reasons; see "PostgreSQL
+    driver" above. Database errors are classified by SQLSTATE, not exception class.
+19. **`block.ordinal` is immutable** (migration 0004). Spec S4 lists `ordinal` but says
+    nothing about changing it; immutability is what makes it usable as chunk reading
+    order (interpretation 9). Re-processing a version writes new blocks.
+20. **Integration tests run against a private database per run** (see the supporting
+    tools table). The fixtures drop and recreate the schema and refuse any database
+    other than the one the runner created for that run.
+21. **Licence check scope and review records.** Spec S3.2 sets the policy but not the
+    procedure. `make licences` checks the Python runtime distributions locked in
+    `uv.lock`, at the installed (locked) versions. Not covered: development tools
+    (exempt), base images and their OS packages, and third-party images
+    (`postgres`, `otel/opentelemetry-collector`, `jaegertracing/jaeger`,
+    `prom/prometheus`, all run locally and not shipped in S0). Unknown or unrecognised
+    licences fail. Copyleft or unrecognised packages pass only with an *approved* review
+    in `docs/licences/reviews.yaml` naming the reviewer, an ISO date, a decision and a
+    conclusion, recorded for exactly the licence detected now; a licence change
+    invalidates the review.
 
-## Audit event security model (spec S12.5, S16.3)
+## Database roles and audit integrity
 
-### Roles
-
-| Role | Attributes | Owns | Credential given to |
-|---|---|---|---|
-| `postgres` | Superuser (bootstrap only) | The database | The one-shot `db-bootstrap` job only |
-| `insuredocs_migrator` | `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` | Schema `public` and every table, trigger and function | The one-shot `migrate` job only |
-| `insuredocs_app` | Same as migrator | Nothing | The API and worker |
-
-`insuredocs-db-bootstrap` (`insuredocs/db/roles.py`) creates or corrects both roles on
-every stack start: it forces the attributes above, removes any role memberships of the
-app role, sets passwords from SCRAM-SHA-256 verifiers computed client-side (the plain
-password never reaches the server or its logs), revokes database and schema access from
-`PUBLIC`, and gives the schema to the migrator. Migration 0003 grants the app role
-schema `USAGE` and, per table, `SELECT, INSERT, UPDATE, DELETE` on content tables but
-only `SELECT, INSERT` on `audit_event`; never `TRUNCATE`, `TRIGGER` or `REFERENCES`, and
-nothing on `alembic_version`. Default privileges are not used, so a new table has no
-application access until a migration grants it.
-
-### Controls
-
-1. **Privileges (primary).** The app role cannot `UPDATE`, `DELETE` or `TRUNCATE`
-   `audit_event`, cannot disable its triggers (not the owner), cannot set
-   `session_replication_role` (superuser-only), cannot `SET ROLE` to the migrator
-   (not a member), and cannot create objects in the schema.
-2. **Startup check (fail closed).** The API and worker run
-   `find_application_role_violations` before serving and exit with code 2 if their role
-   is a superuser, can bypass RLS, create roles or databases, has replication rights,
-   is or belongs to the schema or `audit_event` owner, owns any object in the schema, can
-   create objects there, or holds `UPDATE`, `DELETE`, `TRUNCATE` or `TRIGGER` on
-   `audit_event`. Alembic refuses to run as a superuser, and bootstrap refuses to run as
-   anything else.
-3. **Triggers (secondary).** The 0001 triggers reject `UPDATE`, `DELETE` and `TRUNCATE`
-   for any role that has the privilege but has not disabled them. Their value now is
-   stopping accidental changes by the owner, for example in a migration; a deliberate
-   change has to disable them visibly in reviewed migration code.
-
-### Residual risk (accepted for Milestone 1, not mitigated)
-
-Anyone holding the migrator or superuser credential can alter or delete audit rows: the
-owner by disabling the triggers, the superuser by skipping them or bypassing every
-check. Two integration tests (`test_residual_risk_*`) demonstrate this deliberately.
-Mitigations in place: those credentials are given only to one-shot jobs that exit before
-the API starts, and long-running services never receive them (checked by
-`make test-stack`). On the local stack all three passwords sit together in
-`deploy/secrets/`, so anyone with that directory has all of them.
-
-Not implemented: tamper evidence against administrators, such as hash-chaining audit
-rows or copying them to an external append-only store. Spec S12.5 asks for an
-append-only log readable by the Auditor role; it does not ask for protection against
-database administrators. Proposed as a follow-up under plan OPS-03, for a product-owner
-decision.
+Moved to ADR-0002, which records the three-role model, the exact guarantee ("the
+application role cannot modify or delete existing audit events"; administrators,
+the schema owner, a superuser or the host still can) and the residual risks.
 
 ## Decisions awaiting approval
 
-- **Licence review (spec S3.2) of three runtime packages.** `make licences` fails until a
-  named reviewer records a decision in `scripts/check_licences.py`:
-  - `psycopg`, `psycopg-binary`: LGPL-3.0-only. Alternative without review: `pg8000`
-    (BSD-3-Clause), at some cost in performance and features.
-  - `certifi`: MPL-2.0, a CA certificate bundle required transitively by the
-    OpenTelemetry OTLP/HTTP exporter (through `requests`).
+- **Licence review of `certifi` 2026.11.20 (spec S3.2).** Licence: Mozilla Public
+  License 2.0 (MPL-2.0), a file-level copyleft licence. It is a bundle of CA
+  certificates, used unmodified. Dependency path: `insuredocs` →
+  `opentelemetry-exporter-otlp-proto-http` → `requests` → `certifi` (also through
+  `opentelemetry-exporter-http-transport[requests]`). It cannot be removed without
+  replacing the OTLP/HTTP exporter (an architecture change). `make licences` fails until a
+  named reviewer records a decision in `docs/licences/reviews.yaml`. No conclusion is
+  recorded here: the reviewer decides, including what notice or source-availability
+  obligations the product must meet when shipping it.
+- **psycopg:** resolved by replacing it with pg8000; no review needed unless psycopg is
+  reintroduced.
 - **Acceptance of this ADR** by the technical lead.
-- **Audit residual risk** (section above): accept it for Milestone 1, or schedule tamper
-  evidence (hash chaining or an external append-only store) under plan OPS-03.
 
 ## Consequences
 
 - One command (`make up`) starts the stack from a fresh clone; `make check` is the local
   pre-push gate and matches CI.
 - Backends for traces and metrics can change by editing `deploy/otel/collector.yaml`.
-- The CI security job stays red until the licence review is recorded.
+- The CI security job stays red until the certifi review is recorded.
 
 ## Conditions to reopen
 
 - A spec revision changes S3.2.
-- The licence review rejects psycopg or certifi.
-- Audit events must be protected against database administrators, not only the
-  application (then add tamper evidence; see the audit security model).
+- The licence review rejects certifi (then the OTLP exporter must change).
+- pg8000 is a measured bottleneck in Track B, or an authorised reviewer approves psycopg's
+  LGPL-3.0 licence and its performance is needed.
 - Python 3.12 blocks a component chosen by a later ADR.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import urllib.parse
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -164,7 +165,7 @@ def _psql(query: str) -> list[list[str]]:
 
 
 def test_api_and_worker_connect_as_least_privileged_app_role() -> None:
-    """ADR-0001 audit security model: long-running services never use owner or superuser."""
+    """ADR-0002: long-running services never use the owner or superuser roles."""
 
     def sessions() -> list[list[str]] | None:
         rows = _psql(
@@ -205,3 +206,43 @@ def test_role_layout_in_running_database() -> None:
 def test_long_running_services_hold_only_the_app_credential(service: str) -> None:
     mounts = _compose("exec", "-T", service, "ls", "/run/secrets").split()
     assert mounts == ["insuredocs_database_password"]
+
+
+def test_traces_hold_route_templates_not_raw_paths_or_queries() -> None:
+    marker = f"private-{uuid.uuid4().hex}"
+    http_get(f"{API_URL}/v1/documents/{marker}?q={marker}")
+    now = datetime.now(UTC)
+    query = urllib.parse.urlencode(
+        {
+            "query.service_name": "insuredocs-api",
+            "query.start_time_min": (now - timedelta(minutes=10)).isoformat(),
+            "query.start_time_max": (now + timedelta(minutes=5)).isoformat(),
+            "query.num_traces": 100,
+        }
+    )
+
+    def unmatched_trace() -> str | None:
+        status, body = http_get(f"{JAEGER_URL}/api/v3/traces?{query}")
+        if status != 200 or not isinstance(body, dict):
+            return None
+        raw = json.dumps(body)
+        return raw if '"<unmatched>"' in raw else None
+
+    exported = eventually(unmatched_trace)
+    assert marker not in exported
+
+
+def test_default_stack_publishes_only_the_api() -> None:
+    """Without deploy/compose.observe.yaml, Jaeger and Prometheus are not published."""
+    output = subprocess.run(
+        ["docker", "compose", "-f", "deploy/compose.yaml", "config", "--format", "json"],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    ).stdout
+    services = json.loads(output)["services"]
+    published = {name for name, service in services.items() if service.get("ports")}
+    assert published == {"api"}
+    for binding in services["api"]["ports"]:
+        assert binding["host_ip"] == "127.0.0.1"

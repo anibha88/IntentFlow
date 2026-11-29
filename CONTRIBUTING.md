@@ -32,7 +32,7 @@ Optional: `uvx pre-commit install` runs format, lint, types and the schema check
 | G1 format and lint | `make format-check lint` | quality |
 | G2 strict types | `make typecheck` | quality |
 | G3 unit tests | `make test-unit` | quality |
-| G4 integration tests | `make test-integration` (ephemeral PostgreSQL) | integration |
+| G4 integration tests | `make test-integration` (a private PostgreSQL per run) | integration |
 | G4/G9 stack | `make up-observe && make test-stack` | stack |
 | G5 security | `make licences audit secrets-scan` | security |
 | Eval smoke | `make test-eval` (fake adapters only) | eval-smoke |
@@ -64,6 +64,10 @@ Retrieval evaluation (G6) and performance benchmarks (G7) start in S1 and S6.
 - **Database:** every schema change is a new Alembic migration, reviewed by hand (use
   autogenerate only as a draft), with a working downgrade. Update `docs/data-model.md`;
   tests check that it matches the models.
+- **Database errors:** classify them with `insuredocs.db.errors.server_error` (SQLSTATE
+  and constraint name), not by exception class: the pg8000 driver raises one class for
+  every server error. Never log or return the server's message or detail; the detail of
+  a constraint violation contains the failing row (ADR-0001).
 - **Dependencies:** justify each new dependency in the PR. Runtime dependencies must pass
   `make licences` (spec S3.2). Run `uv lock` and commit `uv.lock`.
 - **Components reserved for ADRs** (search store, vector database, embedding model,
@@ -75,7 +79,7 @@ Retrieval evaluation (G6) and performance benchmarks (G7) start in S1 and S6.
 | Marker | Scope | Needs |
 |---|---|---|
 | `unit` | Pure logic, in-memory telemetry exporters, FastAPI test client | Nothing |
-| `integration` | Real PostgreSQL; each test runs in a rolled-back transaction | `make test-integration` |
+| `integration` | A private PostgreSQL created per run (own Compose project, database name, password and Docker-chosen port); tests run as the real roles, mostly `insuredocs_app`, each in a rolled-back transaction. The fixtures reset the schema and refuse any other database | `make test-integration` |
 | `stack` | Running Compose stack, Jaeger and Prometheus | `make up-observe` |
 | `eval` | Evaluation smoke with fake model adapters (from S1) | Nothing |
 | `security` | Adversarial and injection suites (from S1) | Varies |
@@ -92,10 +96,11 @@ These are not set by code; a repository administrator applies them:
 - Require a pull request before merging, with at least one approving review.
 - Dismiss stale approvals when new commits are pushed.
 - Require status checks to pass, and branches to be up to date before merging:
-  `ci / format, lint, types, unit tests (G1-G3)`, `ci / integration tests (G4)`,
-  `ci / licences, vulnerabilities, secrets (G5)`,
-  `ci / evaluation smoke (fake adapters only)`,
-  `ci / fresh-clone stack bootstrap and telemetry (G4, G9)`.
+  `format, lint, types, unit tests (G1-G3)`, `integration tests (G4)`,
+  `licences, vulnerabilities, secrets (G5)`, `evaluation smoke (fake adapters only)`,
+  `fresh-clone stack bootstrap and telemetry (G4, G9)`. These are the job `name:` values
+  in `.github/workflows/ci.yml`; GitHub matches required checks by these names (PR pages
+  show them prefixed with `ci / `). If a job is renamed, update the rule.
 - Require conversation resolution before merging.
 - Block force pushes and branch deletion.
 - Do not allow bypassing these settings, including for administrators.
@@ -107,5 +112,7 @@ them on your own, and never record an approval on someone's behalf:
 
 - Phase exits and slice evidence reviews (plan §9).
 - ADR acceptance (`docs/adr/README.md`).
-- Source approval and licensing (plan SRC-03), licence exceptions (`make licences`).
+- Source approval and licensing (plan SRC-03). Licence reviews for runtime packages that
+  are not permissive: only the named reviewer adds an entry to
+  `docs/licences/reviews.yaml` (`make licences` lists what is needed and why).
 - Gold-set and curation sign-offs, budget caps, and LLM hosting decisions (intent §12).

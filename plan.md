@@ -168,7 +168,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 
 | Slice | Expected outcome | Tasks | Automated tests | Evidence for acceptance | Human approval |
 |---|---|---|---|---|---|
-| **S0 Foundation** | Fresh clone → one command starts the stack; CI enforces formatting, lint, types and tests | FND-01 to FND-06, FND-08 | CI pipeline; schema migration up/down; health checks; a log no-content guard test | CI run link; fresh-clone bootstrap log; ADR-0 merged | Tech lead approves toolchain decisions D-07 to D-09 |
+| **S0 Foundation** | Fresh clone → one command starts the stack; CI enforces formatting, lint, types and tests | FND-01 to FND-06, FND-08 | CI pipeline; schema migration up/down; health checks; a log no-content guard test | CI run link; fresh-clone bootstrap log; ADR-0001 merged | Tech lead approves toolchain decisions D-07 to D-09 |
 | **S1 Walking skeleton** | Synthetic fixture documents for two tenants are ingested from a pre-extracted format; `/v1/search` returns only authorized passages with page and section citations; canary suite shows zero leakage | FND-07, ING-01 (minimal), AUZ-01 to AUZ-03, AUZ-05 (fixture scope), IDX-01 (stubs), IDX-02 (reference store), RET-04 (minimal), EVL-01 | Authorization unit tests; contract tests on the reference store; end-to-end canary suite; eval smoke run | Demo script output; canary report with zero hits; trace showing every stage | Product owner sees the demo |
 | **S2 Sources and extraction ADR** (in parallel with S0/S1) | Approved sources, a survey with **observed** counts, ADR-5 decided | SRC-01 to SRC-04 | Registry validation tests; allowlist tests; extraction scoring scripts | `corpus/survey.md`; signed `sources.yaml`; ADR-5 with measurements | 👤 Product owner and licensing reviewer approve sources; tech lead approves ADR-5. OQ2 decided from survey data. |
 | **S3 Real documents to structured blocks** | Approved corpus ingested; every version in a terminal state; blocks carry section paths, pages and tables | ING-02 to ING-05, EXT-01 to EXT-04, EXT-06 | Stage idempotency tests; quarantine paths; table round-trip tests; chunk boundary tests | Ingestion state report (zero non-terminal versions); extraction quality report | Tech lead reviews quality report |
@@ -195,7 +195,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 - **Implementation:** Pin the Python minor version. Configure formatter and linter. Apply `mypy --strict` to core packages (`authz`, `retrieval`, `answering`, `ingestion`, `gateway`) from day one. Add pytest with markers `unit`, `integration`, `eval`, `security`, `benchmark`. Rename the README title (D-10).
 - **Acceptance:** `make check` runs format check, lint, types and unit tests locally and passes on an empty skeleton.
 - **Tests:** A trivial unit test per package (import and type smoke).
-- **Done when:** Baseline DoD; the toolchain decision is recorded in ADR-0.
+- **Done when:** Baseline DoD; the toolchain decision is recorded in ADR-0001 (`docs/adr/0001-baseline-platform.md`).
 
 #### FND-02 · CI pipeline · P0 · M
 - **Objective:** Every pull request runs the gates in §8 automatically.
@@ -303,7 +303,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 - **Objective:** Choose the document extractor by measurement.
 - **Spec:** S§18 (ADR-5), S§7.1, S§7.2
 - **Depends on:** SRC-03
-- **Files:** `eval/extraction/labels/`, `eval/extraction/score.py`, `docs/adr/0005-extraction.md`
+- **Files:** `eval/extraction/labels/`, `eval/extraction/score.py`, `docs/adr/NNNN-extraction.md` (spec ADR-5; next free number, see `docs/adr/README.md`)
 - **Implementation:** Hand-label 20–30 approved documents spanning document types: reading order, section boundaries, table cells, page mapping. Fix candidates before scoring. Score each candidate on the S§18 criteria and record speed and licence.
 - **Acceptance:** 👤 ADR-5 approved by tech lead, with candidates, measurements and reopening conditions.
 - **Tests:** Unit tests for scoring functions on synthetic labelled pairs.
@@ -407,7 +407,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 - **Objective:** Process image-only pages if the survey shows they matter.
 - **Spec:** S§7.3, S§18 (ADR-6)
 - **Depends on:** SRC-03 decision, EXT-01
-- **Files:** `insuredocs/understanding/extract/ocr.py`, `docs/adr/0006-ocr.md`
+- **Files:** `insuredocs/understanding/extract/ocr.py`, `docs/adr/NNNN-ocr.md` (spec ADR-6; next free number)
 - **Implementation:** Per-block confidence; low-confidence blocks excluded and the version flagged `extraction_confidence: low`.
 - **Acceptance:** ADR-6 approved; quarantined `needs_ocr` versions reprocessed.
 - **Tests:** Contract tests; confidence threshold tests.
@@ -501,7 +501,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 - **Objective:** Choose these components by measurement.
 - **Spec:** S§18, S§10.3, S§15.5
 - **Depends on:** IDX-01, IDX-02, EXT-04, EVL-03, EVL-04, SYN-02a, OQ5 (budget)
-- **Files:** `eval/bakeoff/`, `docs/adr/0001…0003-*.md`, adapters for each candidate
+- **Files:** `eval/bakeoff/`, `docs/adr/NNNN-*.md` for spec ADR-1, ADR-2 and ADR-3 (next free numbers), adapters for each candidate
 - **Implementation:** Candidates fixed and recorded before measuring. Same dev split, prompts and budget for each. ADR-1: dev retrieval metrics, filtered latency and recall at T1 under 100/10/1% filters (S§15.4), quantization support, scale-out path, licence, operational complexity. ADR-2: dev retrieval, dimensions and quantization behaviour, input length, multilingual capability, self-hostable option, throughput and cost. ADR-3: gain over fusion alone, latency at top-k. Test split never used.
 - **Acceptance:** 👤 ADRs approved with full run records and costs.
 - **Tests:** Reproducibility check: re-running one candidate reproduces its metrics within measured run-to-run variation.
@@ -748,7 +748,7 @@ Each slice is a small vertical increment that ends in a demonstration and an evi
 - **Objective:** Structured, cited generation; LLM chosen by measurement.
 - **Spec:** S§11.1, S§18 (ADR-4)
 - **Depends on:** GEN-02, IDX-01, EVL-04, OQ4, OQ5
-- **Files:** `insuredocs/gateway/adapters/<candidates>.py`, `insuredocs/answering/generate.py`, `docs/adr/0004-llm.md`
+- **Files:** `insuredocs/gateway/adapters/<candidates>.py`, `insuredocs/answering/generate.py`, `docs/adr/NNNN-llm.md` (spec ADR-4; next free number)
 - **Implementation:** Output schema: claim segments with citation references, validated. Provider-native citation features optional; block references remain authoritative. At least one hosted and one self-hostable candidate. Only public and synthetic data sent to hosted APIs. No tools are given to the generator.
 - **Acceptance:** 👤 ADR-4 approved with faithfulness, abstention, conflict handling, structured-output reliability, latency and cost per query.
 - **Tests:** Schema validation tests; adapter contract tests.
@@ -1230,7 +1230,7 @@ S1 completion criteria:
 | D-10 | Repository and package naming | README says "IntentFlow"; the product is InsureDocs. Proposed: keep the repository name, use `insuredocs` as the package name, retitle the README |
 | D-11 | Evaluation regression rule | Regression = drop beyond variation measured from repeated runs; exceptions approved by tech lead |
 | D-12 | Coverage policy | 100% branch coverage on authorization, temporal eligibility and verification modules; reported elsewhere |
-| D-13 | Migration tool, task runner and browser-test tool | Chosen in FND-01/05 and recorded in ADR-0 (not component choices reserved by intent §11.1) |
+| D-13 | Migration tool, task runner and browser-test tool | Chosen in FND-01/05 and recorded in ADR-0001 (not component choices reserved by intent §11.1) |
 
 ### 12.3 Decided by later work (not blocking now)
 
@@ -1243,6 +1243,7 @@ OQ2 OCR (from survey data, SRC-03); OQ3 authority hierarchy (expert, Phase 3); O
 | Version | Date | Changes |
 |---|---|---|
 | 0.1 | 29 Nov 2026 | First implementation plan based on `intent.md` v0.3 and `spec.md` v0.1. |
+| 0.1 (reference note) | 30 Nov 2026 | ADR file references corrected to the numbering in `docs/adr/README.md` (ADR-0 is `0001-baseline-platform.md`; `0002` is the database-roles ADR; spec ADR-1 to ADR-6 take the next free numbers). No change to scope, tasks, sequencing or approvals. |
 
 ## Approval
 

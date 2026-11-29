@@ -1,8 +1,17 @@
 # Data model
 
 Implements spec §4 (plan FND-05). Source of truth: the migrations in
-`insuredocs/db/migrations/versions/` (`0001_core_data_model.py`, `0002_chunk_block.py`). The SQLAlchemy models in
-`insuredocs/db/models.py` must match it; `tests/integration/test_migrations.py` compares
+`insuredocs/db/migrations/versions/`, applied in order:
+
+| Revision | Change |
+|---|---|
+| 0001 | Core tables, constraints, append-only triggers on `audit_event` |
+| 0002 | `chunk.block_ids uuid[]` replaced by the `chunk_block` join table |
+| 0003 | Least-privilege grants for `insuredocs_app` (ADR-0002) |
+| 0004 | `block.ordinal` made immutable, so chunk reading order is stable |
+
+Migrations run only as `insuredocs_migrator`, the schema owner (ADR-0002). The SQLAlchemy
+models in `insuredocs/db/models.py` must match the migrated schema; `tests/integration/test_migrations.py` compares
 them with a migrated database. `tests/unit/test_data_model_doc.py` checks that every
 table and column below exists in the models, and the reverse.
 
@@ -15,7 +24,8 @@ table and column below exists in the models, and the reverse.
 | Tenant consistency | Children reference parents with composite foreign keys `(parent_id, tenant_id)`, so a row cannot point at a parent in another tenant. | Defence in depth for spec §12 |
 | Enumerations | `text` columns with named `CHECK` constraints (`ck_<table>_<name>`). Adding a value is a migration that replaces one constraint. | Spec §4 says the enumerations are extendable |
 | Deletion | All foreign keys are `ON DELETE RESTRICT`. Nothing is removed by cascade. | Spec §6.2: versions are never overwritten |
-| Audit | The application role has only `SELECT, INSERT` on `audit_event` (migration 0003) and is neither superuser nor owner. Triggers also reject `UPDATE`, `DELETE` and `TRUNCATE`, as a second layer: the owner can disable them and a superuser can skip them. See "Roles and privileges". | Spec §12.5, plan FND-05, ADR-0001 |
+| Audit | The application role has only `SELECT, INSERT` on `audit_event` (migration 0003) and is neither superuser nor owner, so it cannot modify or delete audit events. Triggers also reject `UPDATE`, `DELETE` and `TRUNCATE`, as a second layer: the owner can disable them and a superuser can skip them. Not tamper-proof against administrators. See "Roles and privileges". | Spec §12.5, plan FND-05, ADR-0002 |
+| Errors | Constraint violations are identified by SQLSTATE and constraint name (`insuredocs.db.errors.server_error`), not by exception class: the pg8000 driver reports all server errors as one class. | ADR-0001 |
 | Timestamps | `timestamptz`; `created_at` defaults to `now()`. | |
 | Versioning | `pipeline_version` on versions, blocks, chunks and ingestion events; `index_schema_version` and `embedding_model_version` on chunks. | Plan FND-05, spec §17.2 |
 
@@ -115,7 +125,7 @@ The logical document (spec §4; intent OQ8 default: one version = one logical do
 | version_id | uuid | FK `(version_id, tenant_id)` → document_version |
 | kind | text | `paragraph`, `list_item`, `heading`, `table`, `table_row_group` |
 | section_path | text[] | Default `{}` |
-| ordinal | integer | ≥ 0; unique per version |
+| ordinal | integer | ≥ 0; unique per version; immutable (migration 0004): reading order |
 | page_start | integer | ≥ 1 |
 | page_end | integer | ≥ `page_start` |
 | bbox | jsonb | |
@@ -156,10 +166,16 @@ block appears at most once per chunk.
 | tenant_id | uuid | FK tenant |
 | version_id | uuid | Shared by both foreign keys, so chunk and block are in the same version and tenant |
 
-Order of blocks within a chunk is `block.ordinal`; no position is stored, because a chunk
-is made of whole blocks of one version in reading order (spec §7.5). Other chunking rules
-(no section crossing, contiguity, size) are pipeline invariants tested in plan EXT-04,
-not database constraints.
+**Reading order** within a chunk is `block.ordinal`; no position is stored. It is
+deterministic and stable because `(version_id, ordinal)` is unique, all blocks of a chunk
+belong to the chunk's version (foreign keys above), and `ordinal` cannot be changed
+(trigger `block_ordinal_immutable`, migration 0004). Blocks in a chunk cannot be deleted
+(`ON DELETE RESTRICT`).
+
+**Not enforced by the database:** contiguity (no skipped blocks), section boundaries and
+size limits. These are chunking-pipeline rules (spec §7.5) for plan EXT-04, which must
+enforce and test them. `test_database_does_not_enforce_contiguity_or_section_boundaries`
+records that the database accepts such chunks.
 
 ### relation
 | Column | Type | Notes |
@@ -211,7 +227,7 @@ Append-only (spec §12.5).
 ## Roles and privileges
 
 Created by `insuredocs-db-bootstrap` (`insuredocs/db/roles.py`); table grants by
-migration 0003. Full rationale and residual risk: ADR-0001, "Audit event security model".
+migration 0003. Full rationale, exact guarantee and residual risks: ADR-0002.
 
 | Role | Superuser | Owns | Table privileges |
 |---|---|---|---|
@@ -219,9 +235,15 @@ migration 0003. Full rationale and residual risk: ADR-0001, "Audit event securit
 | `insuredocs_migrator` | No | Schema `public`, all tables, triggers, functions | All, as owner |
 | `insuredocs_app` | No | Nothing | `audit_event`: `SELECT, INSERT`. Every other table above: `SELECT, INSERT, UPDATE, DELETE`. `alembic_version`: none. Never `TRUNCATE`, `TRIGGER`, `REFERENCES`. |
 
-`PUBLIC` has no access to the database, schema or tables. New tables get no application
-access until a migration grants it; `tests/integration/test_roles.py` fails if a table
-has no recorded grant decision.
+Database level: both roles have only `CONNECT` (no `CREATE`, no `TEMP`); bootstrap resets
+this on every run. `PUBLIC` has no access to the database, schema or tables. New tables
+get no application access until a migration grants it; `tests/integration/test_roles.py`
+fails if a table has no recorded grant decision.
+
+Read access at the database level is broader than the planned API policy: the app role
+can read every tenant's rows, including all audit events and their `query_text`. Spec
+§12 and plan AUZ-04 (Auditor-only audit log, tenant isolation) are enforced by the
+application, not by database row-level security.
 
 ## Not in this migration
 

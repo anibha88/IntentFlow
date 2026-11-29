@@ -7,7 +7,7 @@
 # Every image is pinned by digest. Every container runs as a non-root user.
 # Database credentials are Docker secrets created by `make secrets`; none has a default.
 # Each service receives only its own credential, mounted as
-# /run/secrets/insuredocs_database_password (spec S12.5, S16.3; ADR-0001):
+# /run/secrets/insuredocs_database_password (spec S12.5, S16.3; ADR-0002):
 #   db-bootstrap (one-shot)  postgres superuser   creates the two roles below
 #   migrate      (one-shot)  insuredocs_migrator  owns the schema; runs migrations
 #   api, worker              insuredocs_app       no superuser, owns nothing,
@@ -16,7 +16,8 @@
 name: insuredocs
 
 x-app: &app
-  image: insuredocs-app:local
+  # Override INSUREDOCS_IMAGE_TAG to keep parallel checkouts from sharing one build.
+  image: insuredocs-app:${INSUREDOCS_IMAGE_TAG:-local}
   build:
     context: ..
     dockerfile: Dockerfile

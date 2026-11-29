@@ -22,6 +22,14 @@ curl -s http://127.0.0.1:8000/healthz      # {"status":"ok"}
 Ports can be changed with `INSUREDOCS_API_PORT`, `INSUREDOCS_JAEGER_PORT` and
 `INSUREDOCS_PROMETHEUS_PORT`.
 
+**Running more than one stack on one machine** (another checkout or session): give each
+its own Compose project, image tag and ports, for example
+`COMPOSE_PROJECT_NAME=insuredocs-b INSUREDOCS_IMAGE_TAG=b INSUREDOCS_API_PORT=18000
+INSUREDOCS_JAEGER_PORT=26686 INSUREDOCS_PROMETHEUS_PORT=19090 make up-observe`. Every
+`make` target honours these variables; `make clean` then deletes only that project's
+containers and volumes. For `make test-stack`, also set `INSUREDOCS_STACK_API_URL`,
+`INSUREDOCS_STACK_JAEGER_URL` and `INSUREDOCS_STACK_PROMETHEUS_URL` to the chosen ports.
+
 Other targets: `make ps`, `make logs`, `make down` (keeps data), `make clean` (deletes the
 `postgres-data` and `prometheus-data` volumes), `make migrate`, `make test-stack`.
 
@@ -62,7 +70,7 @@ not baked into the image. The directory is git-ignored and mode 0700; the files 
 never overwritten.
 
 The API and worker refuse to start (exit code 2) if their database role is a superuser,
-an owner, or can modify audit events. See ADR-0001, "Audit event security model".
+an owner, or can modify audit events. See ADR-0002.
 
 **Rotating role passwords:** delete `insuredocs_migrator_password` and/or
 `insuredocs_app_password`, then `make up`. db-bootstrap sets the new passwords on the
@@ -82,8 +90,13 @@ the `prometheus-data` volume).
 
 ## Integration test database
 
-`deploy/compose.test.yaml` runs a separate PostgreSQL on 127.0.0.1:55432 with tmpfs
-storage and a per-run random password. `make test-integration` starts and removes it.
+`make test-integration` (`scripts/run_integration_tests.py`) starts a private PostgreSQL
+from `deploy/compose.test.yaml` for each run: its own Compose project
+(`insuredocs-test-<run id>`), database name, random password, and a host port chosen by
+Docker on 127.0.0.1. Data lives in tmpfs. The container is removed when the run ends,
+including on failure. Parallel runs, other checkouts and other sessions on the same
+machine cannot collide with it, and the test fixtures refuse to reset any database other
+than the one created for the run.
 
 ## Troubleshooting
 
