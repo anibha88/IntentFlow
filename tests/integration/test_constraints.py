@@ -427,3 +427,52 @@ def test_commit_of_chunk_without_blocks_fails(app_engine: Engine) -> None:
             text("SELECT count(*) FROM tenant WHERE name IN ('tenant_a', 'tenant_b')")
         ).scalar_one()
     assert leftover == 0
+
+
+# --- Reading order (migration 0004) and pipeline-only rules ----------------------------
+
+
+def test_block_ordinal_is_immutable(world: World) -> None:
+    block = world.block(world.tenant_a, world.version_a, ordinal=0)
+    nested = world.connection.begin_nested()
+    with violates("block.ordinal is immutable"):
+        world.connection.execute(text("UPDATE block SET ordinal = 5 WHERE id = :b"), {"b": block})
+    nested.rollback()
+    # Other columns stay updatable (enrichment sets provision types later, spec S6.1).
+    world.connection.execute(
+        text("UPDATE block SET provision_type = 'definition', ordinal = ordinal WHERE id = :b"),
+        {"b": block},
+    )
+
+
+def test_chunk_reading_order_is_block_ordinal(world: World) -> None:
+    second = world.block(world.tenant_a, world.version_a, ordinal=1)
+    first = world.block(world.tenant_a, world.version_a, ordinal=0)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, second, world.version_a, world.tenant_a)  # inserted out of order
+    _member(world, chunk, first, world.version_a, world.tenant_a)
+    _check_deferred(world.connection)
+    ordered = world.connection.execute(
+        text(
+            "SELECT cb.block_id FROM chunk_block AS cb JOIN block AS b ON b.id = cb.block_id "
+            "WHERE cb.chunk_id = :c ORDER BY b.ordinal"
+        ),
+        {"c": chunk},
+    ).scalars()
+    assert list(ordered) == [first, second]
+
+
+def test_database_does_not_enforce_contiguity_or_section_boundaries(world: World) -> None:
+    """Documents a limit: these chunking rules belong to the pipeline (plan EXT-04).
+
+    Foreign keys only guarantee that members exist and share the chunk's version and
+    tenant. A chunk that skips a block or crosses sections is accepted here, so EXT-04
+    must enforce and test those rules.
+    """
+    first = world.block(world.tenant_a, world.version_a, ordinal=0, section_path=["Part A"])
+    world.block(world.tenant_a, world.version_a, ordinal=1, section_path=["Part A"])
+    third = world.block(world.tenant_a, world.version_a, ordinal=2, section_path=["Part B"])
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, first, world.version_a, world.tenant_a)
+    _member(world, chunk, third, world.version_a, world.tenant_a)
+    _check_deferred(world.connection)  # accepted: no database rule is violated

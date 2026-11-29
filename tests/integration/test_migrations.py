@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Connection, Engine, inspect, text
+from sqlalchemy.exc import DBAPIError
 
 from insuredocs.config import Settings
+from insuredocs.db.errors import server_error
 from insuredocs.db.migrate import alembic_config, main
 from insuredocs.db.models import TENANT_SCOPED_TABLES, Base
 
@@ -40,14 +44,18 @@ def _functions(engine: Engine) -> set[str]:
     with engine.connect() as connection:
         names = connection.execute(
             text(
-                "SELECT proname FROM pg_proc WHERE proname IN "
-                "('audit_event_reject_change', 'chunk_require_blocks')"
+                "SELECT p.proname FROM pg_proc AS p "
+                "JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'public'"
             )
         ).scalars()
         return set(names)
 
 
-MIGRATION_FUNCTIONS = {"audit_event_reject_change", "chunk_require_blocks"}
+MIGRATION_FUNCTIONS = {
+    "audit_event_reject_change",
+    "chunk_require_blocks",
+    "block_ordinal_immutable",
+}
 
 
 def test_upgrade_downgrade_upgrade(migrator_settings: Settings, migrated: Engine) -> None:
@@ -150,5 +158,93 @@ def test_0002_moves_block_arrays_into_chunk_block_and_back(
             ).scalar_one()
         assert restored == [blocks[0], blocks[2]]  # ordered by block.ordinal
     finally:
+        command.downgrade(config, "base")
+        command.upgrade(config, "head")
+
+
+def _seed_0001_chunk(connection: Connection, members: str) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    """Under schema 0001, create two versions with one block each and a chunk of version A.
+
+    ``members`` picks the chunk's ``block_ids`` array: ``"missing"`` (a block that does
+    not exist) or ``"other_version"`` (version B's block).
+    """
+    tenant = connection.execute(
+        text("INSERT INTO tenant (name, synthetic) VALUES ('bad', true) RETURNING id")
+    ).scalar_one()
+    collection = connection.execute(
+        text(
+            "INSERT INTO collection (tenant_id, name, visibility) "
+            "VALUES (:t, 'c', 'private') RETURNING id"
+        ),
+        {"t": tenant},
+    ).scalar_one()
+    document = connection.execute(
+        text(
+            "INSERT INTO document (tenant_id, collection_id, doc_type, title) "
+            "VALUES (:t, :c, 'circular', 'd') RETURNING id"
+        ),
+        {"t": tenant, "c": collection},
+    ).scalar_one()
+    versions = [
+        connection.execute(
+            text(
+                "INSERT INTO document_version (tenant_id, document_id, content_hash) "
+                "VALUES (:t, :d, :h) RETURNING id"
+            ),
+            {"t": tenant, "d": document, "h": letter * 64},
+        ).scalar_one()
+        for letter in ("a", "b")
+    ]
+    blocks = [
+        connection.execute(
+            text(
+                "INSERT INTO block (tenant_id, version_id, kind, ordinal, page_start, "
+                "page_end, text) VALUES (:t, :v, 'paragraph', 0, 1, 1, 'x') RETURNING id"
+            ),
+            {"t": tenant, "v": version},
+        ).scalar_one()
+        for version in versions
+    ]
+    bad_member = uuid.uuid4() if members == "missing" else blocks[1]
+    stored = [blocks[0], bad_member]
+    chunk = connection.execute(
+        text(
+            "INSERT INTO chunk (tenant_id, version_id, block_ids, text, context_prefix, "
+            "token_count) VALUES (:t, :v, :b, 'x', 'p', 1) RETURNING id"
+        ),
+        {"t": tenant, "v": versions[0], "b": stored},
+    ).scalar_one()
+    return chunk, stored
+
+
+@pytest.mark.parametrize("members", ["missing", "other_version"])
+def test_0002_refuses_invalid_block_arrays_and_loses_nothing(
+    migrator_settings: Settings, migrated: Engine, members: str
+) -> None:
+    """Invalid array data stops the upgrade; schema and data stay exactly at 0001."""
+    config = alembic_config(migrator_settings.database_url())
+    command.downgrade(config, "0001")
+    try:
+        with migrated.begin() as connection:
+            chunk, stored = _seed_0001_chunk(connection, members)
+
+        with pytest.raises(DBAPIError) as info:
+            command.upgrade(config, "0002")
+        error = server_error(info.value)
+        assert error.is_integrity_violation
+        assert error.constraint == "fk_chunk_block_block_version_tenant"
+
+        with migrated.connect() as connection:
+            version = connection.execute(text("SELECT version_num FROM alembic_version"))
+            assert version.scalar_one() == "0001"
+            kept = connection.execute(
+                text("SELECT block_ids FROM chunk WHERE id = :c"), {"c": chunk}
+            ).scalar_one()
+        assert kept == stored
+    finally:
+        with migrated.begin() as connection:
+            connection.execute(text("DELETE FROM chunk"))
+            for table in ("block", "document_version", "document", "collection", "tenant"):
+                connection.execute(text(f"DELETE FROM {table}"))  # noqa: S608 - fixed names
         command.downgrade(config, "base")
         command.upgrade(config, "head")
