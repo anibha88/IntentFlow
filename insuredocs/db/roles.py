@@ -156,10 +156,12 @@ def bootstrap_roles(
         migrator = _ident(connection, MIGRATOR_ROLE)
         app = _ident(connection, APP_ROLE)
         schema = _ident(connection, SCHEMA)
-        connection.execute(text(f"REVOKE ALL ON DATABASE {db} FROM PUBLIC"))
+        # Database level: exactly CONNECT for both roles (no CREATE, no TEMP), every run.
+        connection.execute(text(f"REVOKE ALL ON DATABASE {db} FROM PUBLIC, {migrator}, {app}"))
         connection.execute(text(f"GRANT CONNECT ON DATABASE {db} TO {migrator}, {app}"))
         connection.execute(text(f"ALTER SCHEMA {schema} OWNER TO {migrator}"))
         connection.execute(text(f"REVOKE ALL ON SCHEMA {schema} FROM PUBLIC"))
+        connection.execute(text(f"REVOKE CREATE ON SCHEMA {schema} FROM {app}"))
         # Schema USAGE and table privileges for the app are granted by the migrations,
         # which run as the schema owner (migration 0003).
     logger.info(
@@ -180,7 +182,14 @@ _ROLE_CHECK = text(
            has_table_privilege(current_user, c.oid, 'INSERT') AS audit_insert,
            (SELECT count(*) FROM pg_class AS o
              WHERE o.relnamespace = n.oid
-               AND pg_has_role(current_user, o.relowner, 'MEMBER')) AS owned_relations
+               AND pg_has_role(current_user, o.relowner, 'MEMBER')) AS owned_relations,
+           has_database_privilege(current_user, current_database(), 'CREATE')
+               AS can_create_in_database,
+           has_database_privilege(current_user, current_database(), 'TEMP')
+               AS can_create_temp,
+           ARRAY(SELECT parent.rolname FROM pg_auth_members AS m
+                   JOIN pg_roles AS parent ON parent.oid = m.roleid
+                  WHERE m.member = r.oid ORDER BY 1) AS member_of
       FROM pg_roles AS r, pg_namespace AS n, pg_class AS c
      WHERE r.rolname = current_user
        AND n.nspname = :schema
@@ -208,8 +217,14 @@ def find_application_role_violations(connection: Connection) -> list[str]:
         "role can TRUNCATE audit_event": row.audit_truncate,
         "role can create triggers on audit_event": row.audit_trigger,
         "role owns objects in the schema": row.owned_relations > 0,
+        "role can create schemas in the database": row.can_create_in_database,
+        "role can create temporary objects": row.can_create_temp,
     }
     violations = [reason for reason, failed in checks.items() if failed]
+    if row.member_of:
+        # Any membership is refused: roles such as pg_write_all_data grant table
+        # privileges, and membership in an owner role would allow SET ROLE.
+        violations.append(f"role is a member of other roles: {', '.join(row.member_of)}")
     if not row.audit_insert:
         violations.append("role cannot INSERT into audit_event (grants missing)")
     return violations

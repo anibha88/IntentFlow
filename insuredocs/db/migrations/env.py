@@ -21,14 +21,27 @@ def run_migrations_online() -> None:
     try:
         with engine.connect() as connection:
             # Objects must be owned by the non-superuser migrator role (insuredocs.db.roles),
-            # and migration 0003 grants privileges to the app role from that owner.
-            is_superuser = connection.execute(
-                text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
-            ).scalar_one()
-            if is_superuser:
+            # and migration 0003 grants privileges to the app role from that owner. So
+            # migrations run only as the owner of the schema, and never as a superuser.
+            role = connection.execute(
+                text(
+                    "SELECT r.rolsuper, current_user AS name, "
+                    "pg_get_userbyid(n.nspowner) AS schema_owner "
+                    "FROM pg_roles AS r, pg_namespace AS n "
+                    "WHERE r.rolname = current_user AND n.nspname = 'public'"
+                )
+            ).one()
+            if role.rolsuper:
                 msg = (
                     "refusing to run migrations as a superuser: connect as "
                     "insuredocs_migrator (created by insuredocs-db-bootstrap)"
+                )
+                raise RuntimeError(msg)
+            if role.name != role.schema_owner:
+                msg = (
+                    f"refusing to run migrations as {role.name}: they must run as the owner "
+                    f"of schema public ({role.schema_owner}); run insuredocs-db-bootstrap "
+                    "and connect as insuredocs_migrator"
                 )
                 raise RuntimeError(msg)
             connection.commit()

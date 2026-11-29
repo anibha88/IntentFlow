@@ -17,13 +17,14 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from pydantic import SecretStr
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from insuredocs.config import Settings
 from insuredocs.db.engine import create_db_engine
-from insuredocs.db.errors import INVALID_PASSWORD, server_error
+from insuredocs.db.errors import INSUFFICIENT_PRIVILEGE, INVALID_PASSWORD, server_error
 from insuredocs.db.migrate import alembic_config
 from insuredocs.db.roles import (
     APP_ROLE,
@@ -38,6 +39,8 @@ from insuredocs.worker import run_worker
 from tests.integration.conftest import ROLE_PASSWORDS
 
 pytestmark = [pytest.mark.integration, pytest.mark.security]
+
+MIGRATION_HEAD = ScriptDirectory.from_config(alembic_config("unused")).get_current_head()
 
 READ_WRITE = frozenset({"DELETE", "INSERT", "SELECT", "UPDATE"})
 READ_WRITE_TABLES = (
@@ -125,12 +128,87 @@ def test_app_role_passes_the_runtime_check(app_engine: Engine) -> None:
             "permission denied for table audit_event",
         ),
         ("ALTER ROLE insuredocs_app SUPERUSER", "permission denied to alter role"),
+        # Audit structures: trigger, trigger function, table definition and ownership.
+        ("DROP TRIGGER audit_event_append_only_row ON audit_event", "must be owner of"),
+        (
+            "CREATE OR REPLACE FUNCTION audit_event_reject_change() RETURNS trigger "
+            "LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+            "permission denied for schema public|must be owner of function",
+        ),
+        ("DROP FUNCTION audit_event_reject_change()", "must be owner of function"),
+        (
+            f"ALTER FUNCTION audit_event_reject_change() OWNER TO {APP_ROLE}",
+            "must be owner of function",
+        ),
+        ("ALTER TABLE audit_event ADD COLUMN note text", "must be owner of table audit_event"),
+        ("ALTER TABLE audit_event RENAME TO audit_event_old", "must be owner of table"),
+        (f"ALTER TABLE audit_event OWNER TO {APP_ROLE}", "must be owner of table audit_event"),
+        (
+            "CREATE RULE skip AS ON INSERT TO audit_event DO INSTEAD NOTHING",
+            "must be owner of",
+        ),
+        ("COMMENT ON TABLE audit_event IS 'x'", "must be owner of"),
+        # Other routes to skipping triggers or gaining a privileged identity.
+        (
+            "SELECT set_config('session_replication_role', 'replica', false)",
+            "permission denied to set parameter",
+        ),
+        (
+            f"SET SESSION AUTHORIZATION {MIGRATOR_ROLE}",
+            "permission denied to set session authorization",
+        ),
+        (f"GRANT {MIGRATOR_ROLE} TO {APP_ROLE}", "permission denied to grant role"),
+        ("CREATE ROLE intruder", "permission denied to create role"),
+        # Creating objects anywhere.
+        ("CREATE SCHEMA shadow", "permission denied for database"),
+        ("CREATE TEMP TABLE shadow (id int)", "permission denied to create temporary tables"),
     ],
 )
 def test_app_role_cannot_tamper(connection: Connection, statement: str, message: str) -> None:
     _audit_row(connection)
-    with pytest.raises(DBAPIError, match=message):
+    with pytest.raises(DBAPIError, match=message) as info:
         connection.execute(text(statement))
+    assert server_error(info.value).sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+def test_app_role_cannot_become_the_superuser(
+    connection: Connection, superuser_settings: Settings
+) -> None:
+    superuser = superuser_settings.database_user
+    with pytest.raises(DBAPIError, match="permission denied to set role") as info:
+        connection.execute(text(f'SET ROLE "{superuser}"'))
+    assert server_error(info.value).sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+def test_app_role_cannot_create_a_database(app_engine: Engine) -> None:
+    # CREATE DATABASE cannot run inside a transaction block, so use an autocommit engine.
+    autocommit = app_engine.execution_options(isolation_level="AUTOCOMMIT")
+    with (
+        autocommit.connect() as connection,
+        pytest.raises(DBAPIError, match="permission denied to create database") as info,
+    ):
+        connection.execute(text("CREATE DATABASE intruder"))
+    assert server_error(info.value).sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+def test_audit_rows_unchanged_after_tampering_attempts(app_engine: Engine) -> None:
+    """End to end: commit an audit row, attempt every write path, row is unchanged."""
+    with app_engine.begin() as connection:
+        audit_id = _audit_row(connection)
+    for statement in (
+        "UPDATE audit_event SET action = 'tampered' WHERE id = :id",
+        "DELETE FROM audit_event WHERE id = :id",
+        "TRUNCATE audit_event",
+    ):
+        # pytest.raises outermost, so the failed transaction is rolled back, not committed.
+        with pytest.raises(DBAPIError) as info, app_engine.begin() as connection:
+            connection.execute(text(statement), {"id": audit_id})
+        assert server_error(info.value).sqlstate == INSUFFICIENT_PRIVILEGE
+    with app_engine.connect() as connection:
+        action = connection.execute(
+            text("SELECT action FROM audit_event WHERE id = :id"), {"id": audit_id}
+        ).scalar_one()
+    assert action == "search"
 
 
 @pytest.mark.usefixtures("savepoint")
@@ -257,10 +335,10 @@ def test_triggers_stop_the_owner(
 
 
 def test_residual_risk_owner_can_disable_triggers(owner_connection: Connection) -> None:
-    """Documents ADR-0001's residual risk: the owner role can still rewrite audit rows.
+    """Documents ADR-0002's residual risk: the owner role can still rewrite audit rows.
 
     This is why the owner's credentials are given only to the one-shot migration job.
-    If this test starts failing, stronger protection was added: update ADR-0001.
+    If this test starts failing, stronger protection was added: update ADR-0002.
     """
     audit_id = _audit_row(owner_connection)
     owner_connection.execute(
@@ -278,7 +356,7 @@ def test_residual_risk_owner_can_disable_triggers(owner_connection: Connection) 
 def test_residual_risk_superuser_can_skip_triggers(
     migrated: Engine, superuser_engine: Engine
 ) -> None:
-    """Documents ADR-0001's residual risk: a superuser can skip ordinary triggers."""
+    """Documents ADR-0002's residual risk: a superuser can skip ordinary triggers."""
     with superuser_engine.connect() as connection:
         transaction = connection.begin()
         try:
@@ -365,6 +443,53 @@ def test_bootstrap_corrects_a_tampered_app_role(
     )
     app_engine.dispose()
     require_safe_application_role(app_engine)
+
+
+@pytest.mark.parametrize(
+    ("grant", "expected"),
+    [
+        (f"GRANT pg_write_all_data TO {APP_ROLE}", "role is a member of other roles"),
+        (f"GRANT {MIGRATOR_ROLE} TO {APP_ROLE}", "role is a member of other roles"),
+        ("GRANT CREATE ON DATABASE {db} TO " + APP_ROLE, "role can create schemas"),
+        ("GRANT TEMP ON DATABASE {db} TO " + APP_ROLE, "role can create temporary objects"),
+        (f"GRANT CREATE ON SCHEMA public TO {APP_ROLE}", "role can create objects in the schema"),
+        (f"GRANT UPDATE ON audit_event TO {APP_ROLE}", "role can UPDATE audit_event"),
+    ],
+)
+def test_runtime_check_rejects_widened_app_role(
+    superuser_settings: Settings,
+    superuser_engine: Engine,
+    app_engine: Engine,
+    grant: str,
+    expected: str,
+) -> None:
+    with superuser_engine.begin() as connection:
+        connection.execute(text(grant.format(db=superuser_settings.database_name)))
+    try:
+        app_engine.dispose()
+        with pytest.raises(UnsafeDatabaseRoleError) as info:
+            require_safe_application_role(app_engine)
+        assert any(reason.startswith(expected) for reason in info.value.violations)
+    finally:
+        with superuser_engine.begin() as connection:
+            connection.execute(text(f"REVOKE UPDATE ON audit_event FROM {APP_ROLE}"))
+        bootstrap_roles(
+            superuser_engine,
+            database=superuser_settings.database_name,
+            migrator_password=ROLE_PASSWORDS[MIGRATOR_ROLE],
+            app_password=ROLE_PASSWORDS[APP_ROLE],
+        )
+        app_engine.dispose()
+    require_safe_application_role(app_engine)
+
+
+def test_migrations_refuse_to_run_as_app_role(migrated: Engine, app_settings: Settings) -> None:
+    config = alembic_config(app_settings.database_url())
+    with pytest.raises(RuntimeError, match="must run as the owner of schema public"):
+        command.downgrade(config, "base")
+    with migrated.connect() as connection:
+        version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    assert version == MIGRATION_HEAD
 
 
 def test_bootstrap_requires_a_superuser(migrated: Engine, migrator_settings: Settings) -> None:
