@@ -270,6 +270,10 @@ class Settings(BaseSettings):
     database_name: NonEmptyStr
     database_user: NonEmptyStr
     database_password: SecretStr
+    # pg8000 applies this to the TCP connect *and to every later network wait* on the
+    # connection, so it also bounds the longest single statement (ADR-0001). Raise it
+    # for jobs that run long statements.
+    database_socket_timeout_seconds: Annotated[float, Field(gt=0, le=3600)] = 30.0
 
     otel_service_name: NonEmptyStr = "insuredocs"
     # OTLP/HTTP endpoint of the collector, e.g. http://otel-collector:4318. When unset,
@@ -293,11 +297,11 @@ class Settings(BaseSettings):
         return self
 
     def database_url(self) -> str:
-        """SQLAlchemy URL for psycopg 3. Contains the password: never log it."""
+        """SQLAlchemy URL for pg8000 (ADR-0001). Contains the password: never log it."""
         user = quote(self.database_user, safe="")
         password = quote(self.database_password.get_secret_value(), safe="")
         return (
-            f"postgresql+psycopg://{user}:{password}@{self.database_host}:"
+            f"postgresql+pg8000://{user}:{password}@{self.database_host}:"
             f"{self.database_port}/{quote(self.database_name, safe='')}"
         )
 

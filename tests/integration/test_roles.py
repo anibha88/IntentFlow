@@ -19,10 +19,11 @@ import pytest
 from alembic import command
 from pydantic import SecretStr
 from sqlalchemy import Connection, Engine, create_engine, text
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError
 
 from insuredocs.config import Settings
 from insuredocs.db.engine import create_db_engine
+from insuredocs.db.errors import INVALID_PASSWORD, server_error
 from insuredocs.db.migrate import alembic_config
 from insuredocs.db.roles import (
     APP_ROLE,
@@ -297,7 +298,7 @@ def _login(settings: Settings, role: str, password: str) -> None:
         settings.model_copy(
             update={"database_user": role, "database_password": SecretStr(password)}
         ).database_url(),
-        connect_args={"connect_timeout": 5},
+        connect_args={"timeout": 5},
     )
     try:
         with probe.connect() as connection:
@@ -332,8 +333,9 @@ def test_bootstrap_is_idempotent_and_rotates_passwords(
             app_password=rotated,
         )
         _login(superuser_settings, APP_ROLE, rotated)
-        with pytest.raises(OperationalError, match="password authentication failed"):
+        with pytest.raises(DBAPIError) as info:
             _login(superuser_settings, APP_ROLE, ROLE_PASSWORDS[APP_ROLE])
+        assert server_error(info.value).sqlstate == INVALID_PASSWORD
     finally:
         bootstrap_roles(
             superuser_engine,

@@ -19,16 +19,20 @@ Each ``connection`` test runs inside a transaction that is rolled back.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 from alembic import command
 from pydantic import SecretStr
 from sqlalchemy import Connection, Engine, text
+from sqlalchemy.exc import DBAPIError
 
 from insuredocs.config import ConfigError, Settings, load_settings
 from insuredocs.db.engine import create_db_engine
+from insuredocs.db.errors import server_error
 from insuredocs.db.migrate import alembic_config
 from insuredocs.db.roles import APP_ROLE, MIGRATOR_ROLE, bootstrap_roles
 
@@ -36,6 +40,19 @@ ROLE_PASSWORDS = {
     MIGRATOR_ROLE: secrets.token_urlsafe(24),
     APP_ROLE: secrets.token_urlsafe(24),
 }
+
+
+@contextmanager
+def violates(pattern: str) -> Iterator[None]:
+    """Expect an integrity violation (SQLSTATE class 23) whose message matches ``pattern``.
+
+    Classifies by SQLSTATE rather than exception class (see insuredocs.db.errors).
+    """
+    with pytest.raises(DBAPIError) as info:
+        yield
+    error = server_error(info.value)
+    assert error.is_integrity_violation, f"expected SQLSTATE class 23, got {error.sqlstate}"
+    assert re.search(pattern, str(info.value)), f"{pattern!r} not in the error"
 
 
 def role_settings(superuser: Settings, role: str, password: str) -> Settings:
@@ -52,8 +69,15 @@ def superuser_settings() -> Settings:
         if os.environ.get("INSUREDOCS_REQUIRE_INTEGRATION") == "1":
             pytest.fail(f"integration database not configured: {exc}")
         pytest.skip("integration database not configured; run `make test-integration`")
-    if not settings.database_name.endswith("_test"):
-        pytest.fail("integration tests reset the schema; the database name must end in _test")
+    # The session fixture drops the public schema. Refuse anything but the private
+    # database created for this run by scripts/run_integration_tests.py.
+    run_id = os.environ.get("INSUREDOCS_TEST_RUN_ID")
+    expected = f"insuredocs_test_{run_id}" if run_id else None
+    if expected is None or settings.database_name != expected:
+        pytest.fail(
+            "integration tests reset the database schema and only run against the private "
+            "database created by `make test-integration`"
+        )
     return settings
 
 

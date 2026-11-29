@@ -86,7 +86,7 @@ def test_database_url_quotes_credentials(clean_env: pytest.MonkeyPatch) -> None:
     clean_env.setenv("INSUREDOCS_DATABASE_PASSWORD", SECRET)
     url = load_settings(secrets_dir=None).database_url()
     assert url == (
-        "postgresql+psycopg://insuredocs:s3cret%2Fwith%3Aspecial%40chars@db.internal:5432/insuredocs"
+        "postgresql+pg8000://insuredocs:s3cret%2Fwith%3Aspecial%40chars@db.internal:5432/insuredocs"
     )
 
 

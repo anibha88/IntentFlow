@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 from sqlalchemy import Connection, Engine, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
+
+from tests.integration.conftest import violates
 
 pytestmark = pytest.mark.integration
 
@@ -113,13 +115,13 @@ def test_valid_rows_are_accepted(world: World) -> None:
 
 @pytest.mark.usefixtures("savepoint")
 def test_version_without_document_rejected(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_document_version_document_tenant"):
+    with violates("fk_document_version_document_tenant"):
         world.version(world.tenant_a, uuid.uuid4())
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_block_without_version_rejected(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_block_version_tenant"):
+    with violates("fk_block_version_tenant"):
         world.block(world.tenant_a, uuid.uuid4())
 
 
@@ -158,25 +160,25 @@ def test_audit_insert_allowed(world: World) -> None:
 
 @pytest.mark.usefixtures("savepoint")
 def test_document_cannot_use_another_tenants_collection(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_document_collection_tenant"):
+    with violates("fk_document_collection_tenant"):
         world.document(world.tenant_a, world.collection_b)
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_version_cannot_cross_tenants(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_document_version_document_tenant"):
+    with violates("fk_document_version_document_tenant"):
         world.version(world.tenant_b, world.document_a, content_hash="b" * 64)
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_block_cannot_cross_tenants(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_block_version_tenant"):
+    with violates("fk_block_version_tenant"):
         world.block(world.tenant_b, world.version_a)
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_role_scope_must_be_in_principals_tenant(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_role_assignment_collection_tenant"):
+    with violates("fk_role_assignment_collection_tenant"):
         _insert(
             world.connection,
             "role_assignment",
@@ -189,13 +191,13 @@ def test_role_scope_must_be_in_principals_tenant(world: World) -> None:
 
 @pytest.mark.usefixtures("savepoint")
 def test_tenant_id_required(world: World) -> None:
-    with pytest.raises(IntegrityError, match="tenant_id"):
+    with violates("tenant_id"):
         _insert(world.connection, "collection", name="orphan", visibility="private")
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_content_cannot_be_cascade_deleted(world: World) -> None:
-    with pytest.raises(IntegrityError, match="fk_document_version_document_tenant"):
+    with violates("fk_document_version_document_tenant"):
         world.connection.execute(
             text("DELETE FROM document WHERE id = :id"), {"id": world.document_a}
         )
@@ -227,25 +229,25 @@ def test_check_constraints(
     world: World, table: str, values: dict[str, Any], constraint: str
 ) -> None:
     if table == "document":
-        with pytest.raises(IntegrityError, match=constraint):
+        with violates(constraint):
             world.document(world.tenant_a, world.collection_a, **values)
     elif table == "version":
-        with pytest.raises(IntegrityError, match=constraint):
+        with violates(constraint):
             world.version(world.tenant_a, world.document_a, **{"content_hash": "c" * 64, **values})
     else:
-        with pytest.raises(IntegrityError, match=constraint):
+        with violates(constraint):
             world.block(world.tenant_a, world.version_a, **values)
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_same_bytes_are_one_version(world: World) -> None:
-    with pytest.raises(IntegrityError, match="uq_document_version_document_id_content_hash"):
+    with violates("uq_document_version_document_id_content_hash"):
         world.version(world.tenant_a, world.document_a)
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_source_approval_must_be_complete(world: World) -> None:
-    with pytest.raises(IntegrityError, match="ck_source_approval_complete"):
+    with violates("ck_source_approval_complete"):
         world.connection.execute(
             text(
                 "INSERT INTO source (id, publisher, base_urls, terms_url, terms_summary, "
@@ -258,7 +260,7 @@ def test_source_approval_must_be_complete(world: World) -> None:
 
 @pytest.mark.usefixtures("savepoint")
 def test_relation_type_and_self_link_rejected(world: World) -> None:
-    with pytest.raises(IntegrityError, match="ck_relation_not_self"):
+    with violates("ck_relation_not_self"):
         _insert(
             world.connection,
             "relation",
@@ -329,7 +331,7 @@ def test_chunk_with_blocks_is_accepted(world: World) -> None:
 @pytest.mark.usefixtures("savepoint")
 def test_chunk_without_blocks_rejected(world: World) -> None:
     _chunk(world, world.tenant_a, world.version_a)
-    with pytest.raises(IntegrityError, match="must contain at least one block"):
+    with violates("must contain at least one block"):
         _check_deferred(world.connection)
 
 
@@ -340,7 +342,7 @@ def test_removing_last_block_from_chunk_rejected(world: World) -> None:
     _member(world, chunk, block, world.version_a, world.tenant_a)
     _check_deferred(world.connection)
     world.connection.execute(text("DELETE FROM chunk_block WHERE chunk_id = :c"), {"c": chunk})
-    with pytest.raises(IntegrityError, match="must contain at least one block"):
+    with violates("must contain at least one block"):
         _check_deferred(world.connection)
 
 
@@ -358,7 +360,7 @@ def test_deleting_chunk_with_its_memberships_is_allowed(world: World) -> None:
 @pytest.mark.usefixtures("savepoint")
 def test_chunk_member_must_exist(world: World) -> None:
     chunk = _chunk(world, world.tenant_a, world.version_a)
-    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+    with violates("fk_chunk_block_block_version_tenant"):
         _member(world, chunk, uuid.uuid4(), world.version_a, world.tenant_a)
 
 
@@ -368,7 +370,7 @@ def test_chunk_cannot_contain_block_of_another_version(world: World) -> None:
     foreign_block = world.block(world.tenant_a, other_version)
     chunk = _chunk(world, world.tenant_a, world.version_a)
     # Labelled with the chunk's version: the block side does not match.
-    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+    with violates("fk_chunk_block_block_version_tenant"):
         _member(world, chunk, foreign_block, world.version_a, world.tenant_a)
 
 
@@ -378,7 +380,7 @@ def test_chunk_cannot_contain_block_of_another_version_by_relabelling(world: Wor
     foreign_block = world.block(world.tenant_a, other_version)
     chunk = _chunk(world, world.tenant_a, world.version_a)
     # Labelled with the block's version: the chunk side does not match.
-    with pytest.raises(IntegrityError, match="fk_chunk_block_chunk_version_tenant"):
+    with violates("fk_chunk_block_chunk_version_tenant"):
         _member(world, chunk, foreign_block, other_version, world.tenant_a)
 
 
@@ -388,7 +390,7 @@ def test_chunk_cannot_contain_block_of_another_tenant(world: World) -> None:
     version_b = world.version(world.tenant_b, document_b)
     block_b = world.block(world.tenant_b, version_b)
     chunk = _chunk(world, world.tenant_a, world.version_a)
-    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+    with violates("fk_chunk_block_block_version_tenant"):
         _member(world, chunk, block_b, world.version_a, world.tenant_a)
 
 
@@ -397,7 +399,7 @@ def test_block_listed_once_per_chunk(world: World) -> None:
     block = world.block(world.tenant_a, world.version_a)
     chunk = _chunk(world, world.tenant_a, world.version_a)
     _member(world, chunk, block, world.version_a, world.tenant_a)
-    with pytest.raises(IntegrityError, match="pk_chunk_block"):
+    with violates("pk_chunk_block"):
         _member(world, chunk, block, world.version_a, world.tenant_a)
 
 
@@ -406,7 +408,7 @@ def test_block_in_a_chunk_cannot_be_deleted(world: World) -> None:
     block = world.block(world.tenant_a, world.version_a)
     chunk = _chunk(world, world.tenant_a, world.version_a)
     _member(world, chunk, block, world.version_a, world.tenant_a)
-    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+    with violates("fk_chunk_block_block_version_tenant"):
         world.connection.execute(text("DELETE FROM block WHERE id = :b"), {"b": block})
 
 
@@ -418,7 +420,7 @@ def _commit_empty_chunk(engine: Engine) -> None:
 
 def test_commit_of_chunk_without_blocks_fails(app_engine: Engine) -> None:
     """The deferred check runs at a real COMMIT, and the whole transaction is rolled back."""
-    with pytest.raises(IntegrityError, match="must contain at least one block"):
+    with violates("must contain at least one block"):
         _commit_empty_chunk(app_engine)
     with app_engine.connect() as connection:
         leftover = connection.execute(

@@ -9,7 +9,6 @@ UV ?= uv
 RUN := $(UV) run --frozen
 COMPOSE := docker compose -f deploy/compose.yaml
 COMPOSE_OBSERVE := $(COMPOSE) -f deploy/compose.observe.yaml
-COMPOSE_TEST := docker compose -f deploy/compose.test.yaml
 PIP_AUDIT_VERSION := 2.9.0
 GITLEAKS_IMAGE := zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
 ACTIONLINT_IMAGE := rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
@@ -57,17 +56,8 @@ check: lock-check format-check lint typecheck test-unit ## Lock, format, lint, t
 # --- Gate G4: integration tests -------------------------------------------------------
 
 .PHONY: test-integration
-test-integration: ## G4: integration tests against an ephemeral PostgreSQL
-	@export INSUREDOCS_TEST_DB_PASSWORD="$$($(RUN) python -c 'import secrets; print(secrets.token_urlsafe(24))')"; \
-	trap '$(COMPOSE_TEST) down -v --remove-orphans >/dev/null 2>&1' EXIT; \
-	$(COMPOSE_TEST) up -d --wait; \
-	INSUREDOCS_REQUIRE_INTEGRATION=1 \
-	INSUREDOCS_DATABASE_HOST=127.0.0.1 \
-	INSUREDOCS_DATABASE_PORT="$${INSUREDOCS_TEST_DB_PORT:-55432}" \
-	INSUREDOCS_DATABASE_NAME=insuredocs_test \
-	INSUREDOCS_DATABASE_USER=insuredocs_test \
-	INSUREDOCS_DATABASE_PASSWORD="$$INSUREDOCS_TEST_DB_PASSWORD" \
-	$(RUN) pytest -m integration
+test-integration: ## G4: integration tests against a private, throwaway PostgreSQL
+	$(RUN) python -m scripts.run_integration_tests
 
 .PHONY: test-eval
 test-eval: ## Evaluation smoke tests (fake model adapters only; none exist before S1)
