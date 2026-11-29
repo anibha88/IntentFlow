@@ -1,0 +1,150 @@
+# InsureDocs local stack (plan FND-03; spec S3.1, S3.2, S16.3).
+#
+#   make up           build and start; only the API is published, on 127.0.0.1
+#   make up-observe   also publish the trace viewer and Prometheus on 127.0.0.1
+#   make down         stop (data kept)    make clean   stop and delete volumes
+#
+# Every image is pinned by digest. Every container runs as a non-root user.
+# The database password is a Docker secret created by `make secrets`; it has no default.
+# No search engine or vector store is included: that waits for ADR-1 (spec S18).
+name: insuredocs
+
+x-app: &app
+  image: insuredocs-app:local
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  secrets: [insuredocs_database_password]
+  restart: unless-stopped
+
+x-app-env: &app-env
+  INSUREDOCS_ENVIRONMENT: local
+  INSUREDOCS_DATABASE_HOST: postgres
+  INSUREDOCS_DATABASE_NAME: insuredocs
+  INSUREDOCS_DATABASE_USER: insuredocs
+  INSUREDOCS_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  INSUREDOCS_LOG_LEVEL: ${INSUREDOCS_LOG_LEVEL:-INFO}
+
+services:
+  postgres:
+    image: postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    user: postgres
+    environment:
+      POSTGRES_DB: insuredocs
+      POSTGRES_USER: insuredocs
+      POSTGRES_PASSWORD_FILE: /run/secrets/insuredocs_database_password
+    secrets: [insuredocs_database_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "insuredocs", "-d", "insuredocs"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    # Not published: only the API port is exposed outside Docker (spec S16.3).
+
+  migrate:
+    <<: *app
+    command: ["insuredocs-migrate", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["insuredocs-api"]
+    environment:
+      <<: *app-env
+      INSUREDOCS_API_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:${INSUREDOCS_API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  worker:
+    <<: *app
+    command: ["insuredocs-worker"]
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "insuredocs-worker", "--check"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Telemetry (spec S3.2). These images are distroless: they contain no shell or HTTP
+  # client, so Docker health checks cannot run inside them. Their health is shown by
+  # Prometheus scrape targets (`up` metric) and verified end to end by `make test-stack`.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [jaeger]
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  prometheus-data:
+
+secrets:
+  insuredocs_database_password:
+    file: ./secrets/insuredocs_database_password

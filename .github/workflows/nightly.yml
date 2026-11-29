@@ -1,0 +1,38 @@
+# Nightly checks (plan FND-02, plan §8.3). Re-runs the slower suites and the vulnerability
+# audit against the locked dependencies, which can fail when new advisories are published
+# even if the code has not changed. No real model calls are made: those are added only
+# after budget caps are agreed (intent OQ5) and run under a nightly cap.
+name: nightly
+
+on:
+  schedule:
+    - cron: "30 21 * * *" # 03:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.11.14"
+
+jobs:
+  nightly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - run: make check
+      - run: make test-integration
+      - run: make security
+      - run: make up-observe
+      - run: make test-stack
+      - if: always()
+        run: make clean

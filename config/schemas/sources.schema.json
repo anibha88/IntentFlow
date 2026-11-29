@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "SourceEntry": {
+      "additionalProperties": false,
+      "description": "One document source (spec S4 ``source``, S5.1).\n\nAn entry may be present before approval so that it can be surveyed (plan SRC-01),\nbut ``approved_by`` and ``approved_on`` must then both be empty.",
+      "properties": {
+        "approved_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved By"
+        },
+        "approved_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved On"
+        },
+        "base_urls": {
+          "items": {
+            "format": "uri",
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Base Urls",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "permitted_uses": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Permitted Uses",
+          "type": "array"
+        },
+        "publisher": {
+          "minLength": 1,
+          "title": "Publisher",
+          "type": "string"
+        },
+        "terms_summary": {
+          "minLength": 1,
+          "title": "Terms Summary",
+          "type": "string"
+        },
+        "terms_url": {
+          "format": "uri",
+          "minLength": 1,
+          "title": "Terms Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "publisher",
+        "base_urls",
+        "terms_url",
+        "terms_summary",
+        "permitted_uses"
+      ],
+      "title": "SourceEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``config/sources.yaml``: the registry of document sources.",
+  "properties": {
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceEntry"
+      },
+      "title": "Sources",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources"
+  ],
+  "title": "SourcesFile",
+  "type": "object"
+}

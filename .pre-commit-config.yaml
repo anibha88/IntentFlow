@@ -1,0 +1,27 @@
+# Local hooks that run the project's locked tools (install with `uvx pre-commit install`).
+# Using `uv run` keeps hook versions identical to CI (pyproject.toml + uv.lock).
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check --fix
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: mypy (strict)
+        entry: uv run --frozen mypy
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi]
+      - id: config-schemas
+        name: config schemas up to date
+        entry: uv run --frozen pytest -q -m unit tests/unit/test_config.py -k schemas
+        language: system
+        pass_filenames: false
+        files: ^(insuredocs/config\.py|config/)

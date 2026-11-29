@@ -1,0 +1,104 @@
+[project]
+name = "insuredocs"
+version = "0.0.0"
+description = "InsureDocs: grounded retrieval over Indian health insurance compliance documents (Milestone 1)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "Proprietary" }
+dependencies = [
+    "alembic>=1.14",
+    "fastapi>=0.115",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-sdk>=1.30",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "pyyaml>=6.0",
+    "sqlalchemy>=2.0.36",
+    "uvicorn>=0.34",
+]
+
+[project.scripts]
+insuredocs-api = "insuredocs.api.main:run"
+insuredocs-worker = "insuredocs.worker:main"
+insuredocs-migrate = "insuredocs.db.migrate:main"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16",
+    "mypy>=1.14",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.9",
+    "types-PyYAML>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["insuredocs"]
+
+[tool.uv]
+required-version = ">=0.11"
+
+# --- Formatting and linting (gate G1) ---
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["insuredocs/db/migrations/versions/__pycache__"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "N", "S", "BLE", "C4", "SIM", "RUF", "PT", "PL", "TID",
+    # flake8-logging-format: bans f-strings and str.format in log calls, so log
+    # messages stay constant templates (spec S16.1, logging guard).
+    "G",
+    "LOG",
+    "T20",
+]
+ignore = [
+    "PLR2004", # magic values are common and clear in tests and config checks
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR0913"]
+"insuredocs/db/migrations/versions/*" = ["E501"]
+"scripts/*" = ["T201"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# --- Static types (gate G2) ---
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["insuredocs", "tests", "scripts"]
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# --- Tests (gates G3, G4) ---
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = [
+    "unit: fast tests with no external services",
+    "integration: tests that need PostgreSQL from deploy/compose.test.yaml",
+    "stack: tests against the running Compose stack (make up-observe)",
+    "eval: evaluation smoke tests (fake model adapters only)",
+    "security: security and adversarial tests",
+    "benchmark: performance benchmarks (never run in pull-request CI)",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["insuredocs"]

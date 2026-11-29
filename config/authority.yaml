@@ -1,0 +1,16 @@
+# Source-authority order used to present conflicting sources (spec S11.3, intent S6.3).
+#
+# PROVISIONAL. This is the illustrative order from intent S6.3 mapped onto the spec S4
+# document types. It must be reviewed by a health insurance compliance domain expert
+# (intent OQ3) before it is relied on. To finalise it, set `provisional: false` and fill
+# in approved_by and approved_on; validation refuses a final order without them.
+provisional: true
+pending: "Domain-expert review of the source-authority hierarchy (intent open question 3)"
+approved_by: null
+approved_on: null
+# Highest authority first. Every document type must appear exactly once.
+tiers:
+  - [regulation]
+  - [master_circular, circular, guideline]
+  - [product_wording, prospectus, endorsement, customer_information_sheet]
+  - [other]

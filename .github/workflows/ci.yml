@@ -1,0 +1,120 @@
+# Pull-request and main-branch CI (plan FND-02; quality gates G1-G5, G9).
+#
+# - Real LLM or embedding API calls are never made here: no provider credentials are
+#   available to this workflow and the eval job uses fake adapters only.
+# - Third-party actions are pinned to full commit SHAs.
+# - Every job runs the same Makefile target a developer runs locally.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.14"
+
+jobs:
+  quality:
+    name: format, lint, types, unit tests (G1-G3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - run: make check
+
+  integration:
+    name: integration tests (G4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - run: make test-integration
+
+  security:
+    name: licences, vulnerabilities, secrets (G5)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - name: Runtime licence policy (spec S3.2)
+        run: make licences
+      - name: Known vulnerabilities in locked runtime dependencies
+        run: make audit
+      - name: Secret scan
+        run: make secrets-scan
+
+  eval-smoke:
+    name: evaluation smoke (fake adapters only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - run: make test-eval
+
+  stack:
+    name: fresh-clone stack bootstrap and telemetry (G4, G9)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --frozen
+      - name: Start the stack from the fresh checkout
+        run: make up-observe
+      - name: Stack tests
+        run: make test-stack
+      - name: Service status and logs on failure
+        if: failure()
+        run: |
+          docker compose -f deploy/compose.yaml -f deploy/compose.observe.yaml ps --all
+          docker compose -f deploy/compose.yaml -f deploy/compose.observe.yaml logs --no-color
+      - name: Tear down
+        if: always()
+        run: make clean

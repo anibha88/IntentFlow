@@ -1,0 +1,17 @@
+# Model operation prices used by cost metering (spec S16.2).
+#
+# Deliberately empty: no model or provider has been selected (spec S18, ADR-2..ADR-4) and
+# no prices are invented. A call to a model without a price entry is recorded as
+# "unpriced", never as zero cost.
+#
+# Entry format (validated by insuredocs.config.PricesFile):
+#
+#   - provider: "provider-name"
+#     model: "model-id"
+#     operation: generation_input   # embedding | rerank | generation_input | generation_output
+#     unit: token                   # token | request
+#     price_per_million_units: 0.00
+#     source_url: "https://provider.example/pricing"
+effective_date: 2026-11-29
+currency: USD
+prices: []

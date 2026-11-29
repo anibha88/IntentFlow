@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "DocType": {
+      "description": "Document types (spec S4). Refined after the corpus survey.",
+      "enum": [
+        "regulation",
+        "circular",
+        "guideline",
+        "master_circular",
+        "product_wording",
+        "prospectus",
+        "endorsement",
+        "customer_information_sheet",
+        "other"
+      ],
+      "title": "DocType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``config/authority.yaml``: source precedence used to order conflicts (spec S11.3).\n\nThe order is provisional until a domain expert reviews it (intent OQ3). A file may\nonly drop the provisional marker when it records who approved it and when.",
+  "properties": {
+    "approved_by": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approved By"
+    },
+    "approved_on": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approved On"
+    },
+    "pending": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pending"
+    },
+    "provisional": {
+      "title": "Provisional",
+      "type": "boolean"
+    },
+    "tiers": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/DocType"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "minItems": 1,
+      "title": "Tiers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "provisional",
+    "tiers"
+  ],
+  "title": "AuthorityFile",
+  "type": "object"
+}

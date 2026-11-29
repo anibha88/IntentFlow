@@ -1,0 +1,15 @@
+# Secret scanning (plan FND-02, gate G5). Uses gitleaks' default rules.
+# Paths below are local, git-ignored artefacts: the virtual environment, tool caches and
+# the generated local Docker secret (deploy/secrets, created by `make secrets`).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local, git-ignored artefacts"
+paths = [
+  '''^\.venv/''',
+  '''^\.git/''',
+  '''(^|/)__pycache__/''',
+  '''^\.(mypy|ruff|pytest)_cache/''',
+  '''^deploy/secrets/''',
+]

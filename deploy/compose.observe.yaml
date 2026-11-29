@@ -1,0 +1,10 @@
+# Opt-in override: publish the trace viewer and Prometheus on 127.0.0.1 for local
+# inspection and for `make test-stack`. Spec S16.3 publishes only the API (and later the
+# UI) by default, so these ports are not part of the default stack.
+services:
+  jaeger:
+    ports:
+      - "127.0.0.1:${INSUREDOCS_JAEGER_PORT:-16686}:16686"
+  prometheus:
+    ports:
+      - "127.0.0.1:${INSUREDOCS_PROMETHEUS_PORT:-9090}:9090"

@@ -1,0 +1,18 @@
+# Registry of document sources (spec S4 `source`, S5; plan SRC-01..SRC-03).
+#
+# Empty until the corpus survey (plan SRC-02) is complete and the product owner or the
+# source and licensing reviewer approves sources (intent OQ1). Only URLs that match an
+# approved source may be fetched.
+#
+# Entry format (validated by insuredocs.config.SourcesFile; JSON schema in
+# config/schemas/sources.schema.json):
+#
+#   - id: 00000000-0000-0000-0000-000000000000   # UUID
+#     publisher: "Publisher name"
+#     base_urls: ["https://example.org/publications/"]
+#     terms_url: "https://example.org/terms"
+#     terms_summary: "Quoted or summarised usage terms"
+#     permitted_uses: ["non-commercial benchmarking"]
+#     approved_by: null   # set together with approved_on once approved
+#     approved_on: null
+sources: []

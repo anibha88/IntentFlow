@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "PriceEntry": {
+      "additionalProperties": false,
+      "description": "Price of one model operation (spec S16.2). Values come from provider price lists.",
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "embedding",
+            "rerank",
+            "generation_input",
+            "generation_output"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "price_per_million_units": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Price Per Million Units"
+        },
+        "provider": {
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "source_url": {
+          "format": "uri",
+          "minLength": 1,
+          "title": "Source Url",
+          "type": "string"
+        },
+        "unit": {
+          "enum": [
+            "token",
+            "request"
+          ],
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "operation",
+        "unit",
+        "price_per_million_units",
+        "source_url"
+      ],
+      "title": "PriceEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``config/prices.yaml``. Missing prices are recorded as unpriced, never as zero.",
+  "properties": {
+    "currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    },
+    "effective_date": {
+      "format": "date",
+      "title": "Effective Date",
+      "type": "string"
+    },
+    "prices": {
+      "items": {
+        "$ref": "#/$defs/PriceEntry"
+      },
+      "title": "Prices",
+      "type": "array"
+    }
+  },
+  "required": [
+    "effective_date",
+    "currency",
+    "prices"
+  ],
+  "title": "PricesFile",
+  "type": "object"
+}

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Local configuration and secrets (spec S16.3). Never commit these.
+.env
+.env.*
+!.env.example
+deploy/secrets/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
