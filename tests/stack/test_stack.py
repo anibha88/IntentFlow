@@ -23,7 +23,21 @@ from tests.stack.conftest import (
 pytestmark = pytest.mark.stack
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SERVICES = ["postgres", "migrate", "api", "worker", "otel-collector", "jaeger", "prometheus"]
+SERVICES = [
+    "postgres",
+    "db-bootstrap",
+    "migrate",
+    "api",
+    "worker",
+    "otel-collector",
+    "jaeger",
+    "prometheus",
+]
+SECRET_FILES = (
+    "postgres_superuser_password",
+    "insuredocs_migrator_password",
+    "insuredocs_app_password",
+)
 OPT_IN_PUBLISHED = {"jaeger", "prometheus"}  # deploy/compose.observe.yaml only
 
 
@@ -124,13 +138,70 @@ def test_only_api_published_by_default_and_only_on_loopback(service: str) -> Non
 
 
 def test_application_logs_are_json_and_free_of_secrets() -> None:
-    password = (REPO_ROOT / "deploy" / "secrets" / "insuredocs_database_password").read_text(
-        encoding="utf-8"
+    passwords = [
+        (REPO_ROOT / "deploy" / "secrets" / name).read_text(encoding="utf-8")
+        for name in SECRET_FILES
+    ]
+    logs = _compose(
+        "logs", "--no-color", "--no-log-prefix", "api", "worker", "migrate", "db-bootstrap"
     )
-    logs = _compose("logs", "--no-color", "--no-log-prefix", "api", "worker", "migrate")
     lines = [line for line in logs.splitlines() if line.strip()]
     assert lines, "services wrote logs"
     for line in lines:
         entry = json.loads(line)  # every line is one JSON object
         assert {"timestamp", "level", "logger", "message"} <= entry.keys()
-    assert password not in logs
+    for password in passwords:
+        assert password not in logs
+
+
+def _psql(query: str) -> list[list[str]]:
+    """Run a read-only query as the superuser inside the postgres container."""
+    output = _compose(
+        "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "insuredocs",
+        "-tA", "-F", "|", "-c", query,
+    )  # fmt: skip
+    return [line.split("|") for line in output.splitlines() if line]
+
+
+def test_api_and_worker_connect_as_least_privileged_app_role() -> None:
+    """ADR-0001 audit security model: long-running services never use owner or superuser."""
+
+    def sessions() -> list[list[str]] | None:
+        rows = _psql(
+            "SELECT DISTINCT a.application_name, a.usename, r.rolsuper "
+            "FROM pg_stat_activity AS a JOIN pg_roles AS r ON r.rolname = a.usename "
+            "WHERE a.datname = 'insuredocs' "
+            "AND a.application_name IN ('insuredocs-api', 'insuredocs-worker') "
+            "ORDER BY 1"
+        )
+        return rows if len(rows) == 2 else None
+
+    http_get(f"{API_URL}/healthz")  # ensures the API has a pooled connection
+    assert eventually(sessions) == [
+        ["insuredocs-api", "insuredocs_app", "f"],
+        ["insuredocs-worker", "insuredocs_app", "f"],
+    ]
+
+
+def test_role_layout_in_running_database() -> None:
+    owner = _psql(
+        "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'audit_event'"
+    )
+    assert owner == [["insuredocs_migrator"]]
+    roles = _psql(
+        "SELECT rolname, rolsuper FROM pg_roles "
+        "WHERE rolname IN ('insuredocs_migrator', 'insuredocs_app') ORDER BY 1"
+    )
+    assert roles == [["insuredocs_app", "f"], ["insuredocs_migrator", "f"]]
+    privileges = _psql(
+        "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) "
+        "FROM information_schema.role_table_grants "
+        "WHERE grantee = 'insuredocs_app' AND table_name = 'audit_event'"
+    )
+    assert privileges == [["INSERT,SELECT"]]
+
+
+@pytest.mark.parametrize("service", ["api", "worker"])
+def test_long_running_services_hold_only_the_app_credential(service: str) -> None:
+    mounts = _compose("exec", "-T", service, "ls", "/run/secrets").split()
+    assert mounts == ["insuredocs_database_password"]

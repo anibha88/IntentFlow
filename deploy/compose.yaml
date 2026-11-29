@@ -5,7 +5,13 @@
 #   make down         stop (data kept)    make clean   stop and delete volumes
 #
 # Every image is pinned by digest. Every container runs as a non-root user.
-# The database password is a Docker secret created by `make secrets`; it has no default.
+# Database credentials are Docker secrets created by `make secrets`; none has a default.
+# Each service receives only its own credential, mounted as
+# /run/secrets/insuredocs_database_password (spec S12.5, S16.3; ADR-0001):
+#   db-bootstrap (one-shot)  postgres superuser   creates the two roles below
+#   migrate      (one-shot)  insuredocs_migrator  owns the schema; runs migrations
+#   api, worker              insuredocs_app       no superuser, owns nothing,
+#                                                 SELECT/INSERT only on audit_event
 # No search engine or vector store is included: that waits for ADR-1 (spec S18).
 name: insuredocs
 
@@ -19,14 +25,12 @@ x-app: &app
     - /tmp
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  secrets: [insuredocs_database_password]
   restart: unless-stopped
 
 x-app-env: &app-env
   INSUREDOCS_ENVIRONMENT: local
   INSUREDOCS_DATABASE_HOST: postgres
   INSUREDOCS_DATABASE_NAME: insuredocs
-  INSUREDOCS_DATABASE_USER: insuredocs
   INSUREDOCS_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   INSUREDOCS_LOG_LEVEL: ${INSUREDOCS_LOG_LEVEL:-INFO}
 
@@ -36,27 +40,49 @@ services:
     user: postgres
     environment:
       POSTGRES_DB: insuredocs
-      POSTGRES_USER: insuredocs
-      POSTGRES_PASSWORD_FILE: /run/secrets/insuredocs_database_password
-    secrets: [insuredocs_database_password]
+      # Bootstrap superuser. Only db-bootstrap receives its password.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+    secrets: [postgres_superuser_password]
     volumes:
       - postgres-data:/var/lib/postgresql/data
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "insuredocs", "-d", "insuredocs"]
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "insuredocs"]
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
     # Not published: only the API port is exposed outside Docker (spec S16.3).
 
-  migrate:
+  db-bootstrap:
     <<: *app
-    command: ["insuredocs-migrate", "upgrade", "head"]
-    environment: *app-env
+    command: ["insuredocs-db-bootstrap"]
+    environment:
+      <<: *app-env
+      INSUREDOCS_DATABASE_USER: postgres
+    secrets:
+      - source: postgres_superuser_password
+        target: insuredocs_database_password
+      - insuredocs_migrator_password
+      - insuredocs_app_password
     depends_on:
       postgres:
         condition: service_healthy
+    restart: "no"
+
+  migrate:
+    <<: *app
+    command: ["insuredocs-migrate", "upgrade", "head"]
+    environment:
+      <<: *app-env
+      INSUREDOCS_DATABASE_USER: insuredocs_migrator
+    secrets:
+      - source: insuredocs_migrator_password
+        target: insuredocs_database_password
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
     restart: "no"
 
   api:
@@ -64,7 +90,11 @@ services:
     command: ["insuredocs-api"]
     environment:
       <<: *app-env
+      INSUREDOCS_DATABASE_USER: insuredocs_app
       INSUREDOCS_API_HOST: 0.0.0.0
+    secrets:
+      - source: insuredocs_app_password
+        target: insuredocs_database_password
     ports:
       - "127.0.0.1:${INSUREDOCS_API_PORT:-8000}:8000"
     depends_on:
@@ -86,7 +116,12 @@ services:
   worker:
     <<: *app
     command: ["insuredocs-worker"]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      INSUREDOCS_DATABASE_USER: insuredocs_app
+    secrets:
+      - source: insuredocs_app_password
+        target: insuredocs_database_password
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -146,5 +181,9 @@ volumes:
   prometheus-data:
 
 secrets:
-  insuredocs_database_password:
-    file: ./secrets/insuredocs_database_password
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  insuredocs_migrator_password:
+    file: ./secrets/insuredocs_migrator_password
+  insuredocs_app_password:
+    file: ./secrets/insuredocs_app_password

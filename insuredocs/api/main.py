@@ -23,10 +23,12 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Match
 
 from insuredocs.config import ConfigError, load_runtime_config
 from insuredocs.db.engine import create_db_engine, database_is_reachable
+from insuredocs.db.roles import UnsafeDatabaseRoleError, require_safe_application_role
 from insuredocs.telemetry import Telemetry, configure_logging, create_telemetry
 
 logger = logging.getLogger(__name__)
@@ -147,7 +149,23 @@ def run() -> None:
         f"{settings.otel_service_name}-api",
         str(settings.otel_exporter_otlp_endpoint) if settings.otel_exporter_otlp_endpoint else None,
     )
-    engine = create_db_engine(settings)
+    engine = create_db_engine(settings, application_name=f"{settings.otel_service_name}-api")
+    try:
+        require_safe_application_role(engine)
+    except UnsafeDatabaseRoleError as exc:
+        logger.error("unsafe database role", extra={"event": "startup", "outcome": "failed"})
+        sys.stderr.write(f"{exc}\n")
+        telemetry.shutdown()
+        engine.dispose()
+        raise SystemExit(2) from None
+    except SQLAlchemyError as exc:
+        logger.error(
+            "database role check failed",
+            extra={"event": "startup", "outcome": "failed", "error_type": type(exc).__name__},
+        )
+        telemetry.shutdown()
+        engine.dispose()
+        raise SystemExit(1) from None
     app = create_app(telemetry, lambda: database_is_reachable(engine))
     logger.info("api starting", extra={"event": "startup", "component": "api"})
     try:

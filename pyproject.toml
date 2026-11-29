@@ -23,6 +23,7 @@ dependencies = [
 insuredocs-api = "insuredocs.api.main:run"
 insuredocs-worker = "insuredocs.worker:main"
 insuredocs-migrate = "insuredocs.db.migrate:main"
+insuredocs-db-bootstrap = "insuredocs.db.bootstrap:main"
 
 [dependency-groups]
 dev = [

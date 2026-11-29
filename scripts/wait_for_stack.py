@@ -17,7 +17,7 @@ from typing import Any
 
 TIMEOUT_SECONDS = 240
 POLL_SECONDS = 3
-ONE_SHOT = {"migrate"}
+ONE_SHOT = {"db-bootstrap", "migrate"}
 HEALTH_CHECKED = {"postgres", "api", "worker", "prometheus"}
 RUNNING_ONLY = {"otel-collector", "jaeger"}
 
@@ -62,8 +62,14 @@ def main() -> int:
     while time.monotonic() < deadline:
         states = services(compose_files)
         issues = problems(states)
-        migrate = next((s for s in states if s["Service"] == "migrate"), None)
-        if migrate and migrate["State"] == "exited" and int(migrate.get("ExitCode", 0)) != 0:
+        failed_jobs = [
+            s
+            for s in states
+            if s["Service"] in ONE_SHOT
+            and s["State"] == "exited"
+            and int(s.get("ExitCode", 0)) != 0
+        ]
+        if failed_jobs:
             break  # fail fast: dependent services will never start
         if not issues:
             print("stack ready: " + ", ".join(sorted(ONE_SHOT | HEALTH_CHECKED | RUNNING_ONLY)))

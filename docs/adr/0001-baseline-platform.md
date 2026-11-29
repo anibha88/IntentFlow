@@ -85,8 +85,22 @@ review; none changes intent.md, spec.md or plan.md.
    the tenant that owns the `from` side. `source` stays global.
 8. **Composite foreign keys enforce tenant consistency** between parents and children.
    Not required by the spec; added as defence in depth for spec S12.
-9. **`chunk.block_ids` is an array**, as spec S4 lists it, so its elements are not
-   foreign keys. A join table can replace it if integrity checks need it.
+9. **Chunk membership is a join table, `chunk_block`** (migration 0002), not the
+   `chunk.block_ids uuid[]` column of migration 0001. Spec S4 lists `block_ids` as a key
+   field of `chunk`; the field is kept as a relationship, stored as rows. Reason: array
+   elements cannot be foreign keys, so the array allowed missing blocks, blocks of
+   another version or tenant, and duplicates. Now:
+   - composite foreign keys `(chunk_id, version_id, tenant_id)` and
+     `(block_id, version_id, tenant_id)` guarantee each member exists and shares the
+     chunk's version and tenant;
+   - primary key `(chunk_id, block_id)` prevents duplicates;
+   - deferred constraint triggers enforce "one or more blocks" (spec S4) at commit,
+     replacing the 0001 check `cardinality(block_ids) >= 1`;
+   - order within a chunk is `block.ordinal`; no position column, since a second
+     ordering could contradict the first.
+   Trade-off: reading a chunk's blocks is a join instead of one column read. The
+   primary key covers chunk → blocks; `ix_chunk_block_block_id` covers block → chunks
+   (citation mapping and the delete check).
 10. **Ingestion outcomes** (`succeeded`, `failed`, `rejected`, `quarantined`) are not
     enumerated in the spec; they follow the terminal states in spec S4.
 11. **Worker in S0** only checks the database and writes a heartbeat. The job queue is
@@ -101,11 +115,72 @@ review; none changes intent.md, spec.md or plan.md.
     names it so; plan IDX-03's `0001…0003` file names will move to the next free numbers.
 15. **Strict typing applies to the whole package**, tests and scripts, which is stricter
     than plan FND-01 (five core packages).
-16. **Audit append-only enforcement uses triggers**, which also bind the table owner. A
-    separate least-privilege application role is left to plan OPS-03.
+16. **Audit events are protected by privilege separation; triggers are a second layer.**
+    The earlier wording ("enforcement uses triggers, which also bind the table owner")
+    was wrong as a security claim while the application connected as the superuser that
+    owned the tables. A superuser bypasses permission checks and can set
+    `session_replication_role = replica`, which skips ordinary triggers; a table owner
+    can `ALTER TABLE ... DISABLE TRIGGER`. Both were reproduced on 2026-11-29. The model
+    is now described in "Audit event security model" below. This also meets plan FND-05
+    as written ("no update or delete for the application role"), which the trigger-only
+    version did not.
 17. **Price file schema** (`config/prices.yaml`): price per million units by provider,
     model and operation, with a source URL. Spec S16.2 does not define the format. The
     file has no entries.
+
+## Audit event security model (spec S12.5, S16.3)
+
+### Roles
+
+| Role | Attributes | Owns | Credential given to |
+|---|---|---|---|
+| `postgres` | Superuser (bootstrap only) | The database | The one-shot `db-bootstrap` job only |
+| `insuredocs_migrator` | `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` | Schema `public` and every table, trigger and function | The one-shot `migrate` job only |
+| `insuredocs_app` | Same as migrator | Nothing | The API and worker |
+
+`insuredocs-db-bootstrap` (`insuredocs/db/roles.py`) creates or corrects both roles on
+every stack start: it forces the attributes above, removes any role memberships of the
+app role, sets passwords from SCRAM-SHA-256 verifiers computed client-side (the plain
+password never reaches the server or its logs), revokes database and schema access from
+`PUBLIC`, and gives the schema to the migrator. Migration 0003 grants the app role
+schema `USAGE` and, per table, `SELECT, INSERT, UPDATE, DELETE` on content tables but
+only `SELECT, INSERT` on `audit_event`; never `TRUNCATE`, `TRIGGER` or `REFERENCES`, and
+nothing on `alembic_version`. Default privileges are not used, so a new table has no
+application access until a migration grants it.
+
+### Controls
+
+1. **Privileges (primary).** The app role cannot `UPDATE`, `DELETE` or `TRUNCATE`
+   `audit_event`, cannot disable its triggers (not the owner), cannot set
+   `session_replication_role` (superuser-only), cannot `SET ROLE` to the migrator
+   (not a member), and cannot create objects in the schema.
+2. **Startup check (fail closed).** The API and worker run
+   `find_application_role_violations` before serving and exit with code 2 if their role
+   is a superuser, can bypass RLS, create roles or databases, has replication rights,
+   is or belongs to the schema or `audit_event` owner, owns any object in the schema, can
+   create objects there, or holds `UPDATE`, `DELETE`, `TRUNCATE` or `TRIGGER` on
+   `audit_event`. Alembic refuses to run as a superuser, and bootstrap refuses to run as
+   anything else.
+3. **Triggers (secondary).** The 0001 triggers reject `UPDATE`, `DELETE` and `TRUNCATE`
+   for any role that has the privilege but has not disabled them. Their value now is
+   stopping accidental changes by the owner, for example in a migration; a deliberate
+   change has to disable them visibly in reviewed migration code.
+
+### Residual risk (accepted for Milestone 1, not mitigated)
+
+Anyone holding the migrator or superuser credential can alter or delete audit rows: the
+owner by disabling the triggers, the superuser by skipping them or bypassing every
+check. Two integration tests (`test_residual_risk_*`) demonstrate this deliberately.
+Mitigations in place: those credentials are given only to one-shot jobs that exit before
+the API starts, and long-running services never receive them (checked by
+`make test-stack`). On the local stack all three passwords sit together in
+`deploy/secrets/`, so anyone with that directory has all of them.
+
+Not implemented: tamper evidence against administrators, such as hash-chaining audit
+rows or copying them to an external append-only store. Spec S12.5 asks for an
+append-only log readable by the Auditor role; it does not ask for protection against
+database administrators. Proposed as a follow-up under plan OPS-03, for a product-owner
+decision.
 
 ## Decisions awaiting approval
 
@@ -116,6 +191,8 @@ review; none changes intent.md, spec.md or plan.md.
   - `certifi`: MPL-2.0, a CA certificate bundle required transitively by the
     OpenTelemetry OTLP/HTTP exporter (through `requests`).
 - **Acceptance of this ADR** by the technical lead.
+- **Audit residual risk** (section above): accept it for Milestone 1, or schedule tamper
+  evidence (hash chaining or an external append-only store) under plan OPS-03.
 
 ## Consequences
 
@@ -128,4 +205,6 @@ review; none changes intent.md, spec.md or plan.md.
 
 - A spec revision changes S3.2.
 - The licence review rejects psycopg or certifi.
+- Audit events must be protected against database administrators, not only the
+  application (then add tamper evidence; see the audit security model).
 - Python 3.12 blocks a component chosen by a later ADR.

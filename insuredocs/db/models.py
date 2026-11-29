@@ -30,6 +30,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKeyConstraint,
+    Index,
     Integer,
     MetaData,
     Text,
@@ -361,6 +362,8 @@ class Block(Base):
             name="fk_block_version_tenant",
         ),
         UniqueConstraint("version_id", "ordinal"),
+        # Target of chunk_block's composite foreign key (same version, same tenant).
+        UniqueConstraint("id", "version_id", "tenant_id"),
         CheckConstraint(in_values("kind", BLOCK_KINDS), name="kind"),
         CheckConstraint(
             "provision_type IS NULL OR " + in_values("provision_type", PROVISION_TYPES),
@@ -392,7 +395,12 @@ class Block(Base):
 
 
 class Chunk(Base):
-    """Retrieval unit made of one or more whole blocks (spec S4, S7.5)."""
+    """Retrieval unit made of one or more whole blocks (spec S4, S7.5).
+
+    The spec S4 field ``block_ids`` is stored as rows of :class:`ChunkBlock`, so every
+    member block is a real foreign key (migration 0002). A deferred constraint trigger
+    rejects, at commit, any chunk left without blocks.
+    """
 
     __tablename__ = "chunk"
     __table_args__ = (
@@ -403,14 +411,14 @@ class Chunk(Base):
             ondelete="RESTRICT",
             name="fk_chunk_version_tenant",
         ),
-        CheckConstraint("cardinality(block_ids) >= 1", name="has_blocks"),
+        # Target of chunk_block's composite foreign key (same version, same tenant).
+        UniqueConstraint("id", "version_id", "tenant_id"),
         CheckConstraint("token_count >= 0", name="token_count_non_negative"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[uuid.UUID]
     version_id: Mapped[uuid.UUID]
-    block_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(Uuid))
     text: Mapped[str]
     context_prefix: Mapped[str]
     token_count: Mapped[int]
@@ -418,6 +426,42 @@ class Chunk(Base):
     pipeline_version: Mapped[str | None]
     index_schema_version: Mapped[str | None]
     created_at: Mapped[dt.datetime] = _created_at()
+
+
+class ChunkBlock(Base):
+    """Membership of a block in a chunk: the spec S4 ``chunk.block_ids`` field.
+
+    Both foreign keys include ``version_id`` and ``tenant_id``, so a chunk can only
+    contain blocks of its own document version and tenant. A block appears at most once
+    per chunk. Blocks are ordered within a chunk by ``block.ordinal``; no separate
+    position is stored, because chunks are built from whole blocks of one version in
+    reading order (spec S7.5) and a second ordering could contradict the first.
+    """
+
+    __tablename__ = "chunk_block"
+    __table_args__ = (
+        _tenant_fk("chunk_block"),
+        ForeignKeyConstraint(
+            ["chunk_id", "version_id", "tenant_id"],
+            ["chunk.id", "chunk.version_id", "chunk.tenant_id"],
+            ondelete="RESTRICT",
+            name="fk_chunk_block_chunk_version_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["block_id", "version_id", "tenant_id"],
+            ["block.id", "block.version_id", "block.tenant_id"],
+            ondelete="RESTRICT",
+            name="fk_chunk_block_block_version_tenant",
+        ),
+        # Finds the chunks that contain a block: citation mapping and the RESTRICT check
+        # when a block is deleted.
+        Index("ix_chunk_block_block_id", "block_id"),
+    )
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    block_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID]
+    version_id: Mapped[uuid.UUID]
 
 
 class Relation(Base):

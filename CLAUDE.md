@@ -27,6 +27,10 @@ These rules apply to any automated assistant working in this repository. They ad
 - Never log, trace or print document text, chunk text, prompts, queries or secrets.
   Use constant log messages and allowlisted `extra` fields (`insuredocs/telemetry/logs.py`).
 - Never add default values for secrets. Never commit `.env` or `deploy/secrets/`.
+- Long-running services connect only as `insuredocs_app`. Never give them the migrator or
+  superuser credential, never grant `insuredocs_app` `UPDATE`, `DELETE`, `TRUNCATE` or
+  `TRIGGER` on `audit_event`, and never make it an owner or a member of one. Triggers are
+  not a substitute (ADR-0001, audit event security model).
 - Never call real LLM or embedding APIs from tests or CI.
 - Never add third-party documents to the repository; test data is synthetic.
 - Never claim a test, scan or benchmark passed without running it. Report failures with

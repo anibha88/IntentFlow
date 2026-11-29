@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 pytestmark = pytest.mark.integration
@@ -125,8 +125,9 @@ def test_block_without_version_rejected(world: World) -> None:
 
 @pytest.mark.usefixtures("savepoint")
 def test_audit_update_rejected(world: World) -> None:
+    """Rejected by privileges: the app role has only SELECT and INSERT (migration 0003)."""
     audit_id = world.audit()
-    with pytest.raises(DBAPIError, match="append-only: UPDATE"):
+    with pytest.raises(DBAPIError, match="permission denied for table audit_event"):
         world.connection.execute(
             text("UPDATE audit_event SET action = 'tampered' WHERE id = :id"), {"id": audit_id}
         )
@@ -135,14 +136,14 @@ def test_audit_update_rejected(world: World) -> None:
 @pytest.mark.usefixtures("savepoint")
 def test_audit_delete_rejected(world: World) -> None:
     audit_id = world.audit()
-    with pytest.raises(DBAPIError, match="append-only: DELETE"):
+    with pytest.raises(DBAPIError, match="permission denied for table audit_event"):
         world.connection.execute(text("DELETE FROM audit_event WHERE id = :id"), {"id": audit_id})
 
 
 @pytest.mark.usefixtures("savepoint")
 def test_audit_truncate_rejected(world: World) -> None:
     world.audit()
-    with pytest.raises(DBAPIError, match="append-only: TRUNCATE"):
+    with pytest.raises(DBAPIError, match="permission denied for table audit_event"):
         world.connection.execute(text("TRUNCATE audit_event"))
 
 
@@ -268,3 +269,159 @@ def test_relation_type_and_self_link_rejected(world: World) -> None:
             type="supersedes",
             provenance="curated",
         )
+
+
+# --- Chunk membership (migration 0002) ------------------------------------------------
+
+
+def _chunk(world: World, tenant: uuid.UUID, version: uuid.UUID) -> uuid.UUID:
+    return _insert(
+        world.connection,
+        "chunk",
+        tenant_id=tenant,
+        version_id=version,
+        text="synthetic chunk",
+        context_prefix="Synthetic circular",
+        token_count=3,
+    )
+
+
+def _member(
+    world: World, chunk: uuid.UUID, block: uuid.UUID, version: uuid.UUID, tenant: uuid.UUID
+) -> None:
+    world.connection.execute(
+        text(
+            "INSERT INTO chunk_block (chunk_id, block_id, version_id, tenant_id) "
+            "VALUES (:chunk, :block, :version, :tenant)"
+        ),
+        {"chunk": chunk, "block": block, "version": version, "tenant": tenant},
+    )
+
+
+def _check_deferred(connection: Connection) -> None:
+    """Run the pending deferred chunk checks now, as COMMIT would, then defer again.
+
+    ``SET CONSTRAINTS ... IMMEDIATE`` lasts for the rest of the transaction, so the
+    mode is restored to keep later statements in the test deferred.
+    """
+    connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    connection.execute(text("SET CONSTRAINTS ALL DEFERRED"))
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_with_blocks_is_accepted(world: World) -> None:
+    first = world.block(world.tenant_a, world.version_a, ordinal=0)
+    second = world.block(world.tenant_a, world.version_a, ordinal=1)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, first, world.version_a, world.tenant_a)
+    _member(world, chunk, second, world.version_a, world.tenant_a)
+    _check_deferred(world.connection)
+    ordered = world.connection.execute(
+        text(
+            "SELECT b.ordinal FROM chunk_block AS cb JOIN block AS b ON b.id = cb.block_id "
+            "WHERE cb.chunk_id = :chunk ORDER BY b.ordinal"
+        ),
+        {"chunk": chunk},
+    ).scalars()
+    assert list(ordered) == [0, 1]
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_without_blocks_rejected(world: World) -> None:
+    _chunk(world, world.tenant_a, world.version_a)
+    with pytest.raises(IntegrityError, match="must contain at least one block"):
+        _check_deferred(world.connection)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_removing_last_block_from_chunk_rejected(world: World) -> None:
+    block = world.block(world.tenant_a, world.version_a)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, block, world.version_a, world.tenant_a)
+    _check_deferred(world.connection)
+    world.connection.execute(text("DELETE FROM chunk_block WHERE chunk_id = :c"), {"c": chunk})
+    with pytest.raises(IntegrityError, match="must contain at least one block"):
+        _check_deferred(world.connection)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_deleting_chunk_with_its_memberships_is_allowed(world: World) -> None:
+    block = world.block(world.tenant_a, world.version_a)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, block, world.version_a, world.tenant_a)
+    _check_deferred(world.connection)
+    world.connection.execute(text("DELETE FROM chunk_block WHERE chunk_id = :c"), {"c": chunk})
+    world.connection.execute(text("DELETE FROM chunk WHERE id = :c"), {"c": chunk})
+    _check_deferred(world.connection)  # a deleted chunk is not required to have blocks
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_member_must_exist(world: World) -> None:
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+        _member(world, chunk, uuid.uuid4(), world.version_a, world.tenant_a)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_cannot_contain_block_of_another_version(world: World) -> None:
+    other_version = world.version(world.tenant_a, world.document_a, content_hash="d" * 64)
+    foreign_block = world.block(world.tenant_a, other_version)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    # Labelled with the chunk's version: the block side does not match.
+    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+        _member(world, chunk, foreign_block, world.version_a, world.tenant_a)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_cannot_contain_block_of_another_version_by_relabelling(world: World) -> None:
+    other_version = world.version(world.tenant_a, world.document_a, content_hash="e" * 64)
+    foreign_block = world.block(world.tenant_a, other_version)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    # Labelled with the block's version: the chunk side does not match.
+    with pytest.raises(IntegrityError, match="fk_chunk_block_chunk_version_tenant"):
+        _member(world, chunk, foreign_block, other_version, world.tenant_a)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_chunk_cannot_contain_block_of_another_tenant(world: World) -> None:
+    document_b = world.document(world.tenant_b, world.collection_b)
+    version_b = world.version(world.tenant_b, document_b)
+    block_b = world.block(world.tenant_b, version_b)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+        _member(world, chunk, block_b, world.version_a, world.tenant_a)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_block_listed_once_per_chunk(world: World) -> None:
+    block = world.block(world.tenant_a, world.version_a)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, block, world.version_a, world.tenant_a)
+    with pytest.raises(IntegrityError, match="pk_chunk_block"):
+        _member(world, chunk, block, world.version_a, world.tenant_a)
+
+
+@pytest.mark.usefixtures("savepoint")
+def test_block_in_a_chunk_cannot_be_deleted(world: World) -> None:
+    block = world.block(world.tenant_a, world.version_a)
+    chunk = _chunk(world, world.tenant_a, world.version_a)
+    _member(world, chunk, block, world.version_a, world.tenant_a)
+    with pytest.raises(IntegrityError, match="fk_chunk_block_block_version_tenant"):
+        world.connection.execute(text("DELETE FROM block WHERE id = :b"), {"b": block})
+
+
+def _commit_empty_chunk(engine: Engine) -> None:
+    with engine.begin() as connection:
+        world = World(connection)
+        _chunk(world, world.tenant_a, world.version_a)
+
+
+def test_commit_of_chunk_without_blocks_fails(app_engine: Engine) -> None:
+    """The deferred check runs at a real COMMIT, and the whole transaction is rolled back."""
+    with pytest.raises(IntegrityError, match="must contain at least one block"):
+        _commit_empty_chunk(app_engine)
+    with app_engine.connect() as connection:
+        leftover = connection.execute(
+            text("SELECT count(*) FROM tenant WHERE name IN ('tenant_a', 'tenant_b')")
+        ).scalar_one()
+    assert leftover == 0

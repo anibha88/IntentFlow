@@ -18,16 +18,16 @@ from insuredocs.worker import heartbeat_is_fresh, run_worker
 pytestmark = pytest.mark.integration
 
 
-def test_healthz_reports_reachable_database(engine: Engine) -> None:
+def test_healthz_reports_reachable_database(app_engine: Engine) -> None:
     telemetry = create_telemetry("test", None)
-    client = TestClient(create_app(telemetry, lambda: database_is_reachable(engine)))
+    client = TestClient(create_app(telemetry, lambda: database_is_reachable(app_engine)))
     assert client.get("/healthz").json() == {"status": "ok"}
     telemetry.shutdown()
 
 
-def test_healthz_reports_unreachable_database(settings: Settings) -> None:
+def test_healthz_reports_unreachable_database(app_settings: Settings) -> None:
     # Port 1 on loopback refuses connections, so the check fails quickly.
-    unreachable = create_db_engine(settings.model_copy(update={"database_port": 1}))
+    unreachable = create_db_engine(app_settings.model_copy(update={"database_port": 1}))
     telemetry = create_telemetry("test", None)
     client = TestClient(create_app(telemetry, lambda: database_is_reachable(unreachable)))
     response = client.get("/healthz")
@@ -36,9 +36,11 @@ def test_healthz_reports_unreachable_database(settings: Settings) -> None:
     telemetry.shutdown()
 
 
-def test_worker_writes_heartbeat_then_cleans_up(settings: Settings, tmp_path: Path) -> None:
+def test_worker_writes_heartbeat_then_cleans_up(
+    app_settings: Settings, migrated: Engine, tmp_path: Path
+) -> None:
     heartbeat = tmp_path / "heartbeat"
-    worker_settings = settings.model_copy(
+    worker_settings = app_settings.model_copy(
         update={"worker_heartbeat_file": heartbeat, "worker_heartbeat_seconds": 0.05}
     )
     stop = threading.Event()

@@ -30,7 +30,8 @@ Other targets: `make ps`, `make logs`, `make down` (keeps data), `make clean` (d
 | Service | Image (pinned by digest) | Runs as | Health | Published |
 |---|---|---|---|---|
 | postgres | postgres:17.12-trixie | postgres (999) | `pg_isready` | No |
-| migrate | insuredocs-app (local build) | app (10001) | One-shot; must exit 0 | No |
+| db-bootstrap | insuredocs-app (local build) | app (10001) | One-shot; must exit 0. Creates the database roles as the superuser | No |
+| migrate | insuredocs-app | app (10001) | One-shot; must exit 0. Runs migrations as `insuredocs_migrator` | No |
 | api | insuredocs-app | app (10001) | `GET /healthz` (503 if the database is unreachable) | 127.0.0.1:8000 |
 | worker | insuredocs-app | app (10001) | Heartbeat file age (`insuredocs-worker --check`) | No |
 | otel-collector | otel/opentelemetry-collector:0.166.0 | 10001 | None possible (distroless); Prometheus `up{job="otel-collector"}` | No |
@@ -38,21 +39,40 @@ Other targets: `make ps`, `make logs`, `make down` (keeps data), `make clean` (d
 | prometheus | prom/prometheus:v3.16.0 | nobody | `/-/healthy` | Opt-in |
 
 The application containers are read-only with a tmpfs `/tmp`, drop all Linux
-capabilities and set `no-new-privileges`. Startup order: postgres healthy → migrate
-completes → api and worker start.
+capabilities and set `no-new-privileges`. Startup order: postgres healthy →
+db-bootstrap completes → migrate completes → api and worker start.
 
 No search engine or vector store is included; one is added only after ADR-1 (spec S18).
 
 ## Secrets
 
-`make secrets` (run by `make up`) writes a random database password to
-`deploy/secrets/insuredocs_database_password`. The directory is git-ignored and mode 0700.
-The file is mode 0644 so that non-root containers can read the bind-mounted secret.
-Existing secrets are never overwritten. To rotate: `make clean`, delete the file, `make up`
-(this also deletes the database).
+`make secrets` (run by `make up`) writes three random passwords to `deploy/secrets/`:
 
-The password is passed as a Docker secret (`/run/secrets/insuredocs_database_password`),
-never as an environment variable, and is not baked into the image.
+| File | Role | Given to |
+|---|---|---|
+| `postgres_superuser_password` | `postgres` (superuser) | postgres (initialisation), db-bootstrap |
+| `insuredocs_migrator_password` | `insuredocs_migrator` (schema owner) | db-bootstrap, migrate |
+| `insuredocs_app_password` | `insuredocs_app` (least privilege) | db-bootstrap, api, worker |
+
+Each job receives only its own login credential, mounted as
+`/run/secrets/insuredocs_database_password`. db-bootstrap also receives the two role
+passwords so that it can set them. Credentials are never environment variables and are
+not baked into the image. The directory is git-ignored and mode 0700; the files are mode
+0644 so that non-root containers can read the bind-mounted secrets. Existing secrets are
+never overwritten.
+
+The API and worker refuse to start (exit code 2) if their database role is a superuser,
+an owner, or can modify audit events. See ADR-0001, "Audit event security model".
+
+**Rotating role passwords:** delete `insuredocs_migrator_password` and/or
+`insuredocs_app_password`, then `make up`. db-bootstrap sets the new passwords on the
+existing database. Rotating the superuser password requires `make clean` (it is fixed
+when the database is first initialised).
+
+**Upgrading a stack created before 2026-11-29:** that database was initialised with a
+superuser named `insuredocs`, which no longer matches. Run `make clean`, then `make up`.
+The old `deploy/secrets/insuredocs_database_password` file is no longer used and can be
+deleted.
 
 ## Telemetry flow
 
@@ -67,6 +87,9 @@ storage and a per-run random password. `make test-integration` starts and remove
 
 ## Troubleshooting
 
+- `unsafe database role` in api or worker logs: the service is not using
+  `insuredocs_app`, or someone changed that role. `make up` re-runs db-bootstrap, which
+  corrects the role.
 - `stack not ready`: run `make ps` and `make logs`. A failed `migrate` stops the API and
   worker from starting.
 - Port in use: set `INSUREDOCS_API_PORT` (or the other port variables) and rerun.

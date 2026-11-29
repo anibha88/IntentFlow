@@ -14,17 +14,21 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT_SECONDS = 5
 
 
-def create_db_engine(settings: Settings) -> Engine:
+def create_db_engine(settings: Settings, *, application_name: str = "insuredocs") -> Engine:
     """Create the SQLAlchemy engine.
 
     ``hide_parameters`` keeps bound values (which may be document text) out of
-    exception messages.
+    exception messages. ``application_name`` identifies the process in
+    ``pg_stat_activity``.
     """
     return create_engine(
         settings.database_url(),
         pool_pre_ping=True,
         hide_parameters=True,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        connect_args={
+            "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+            "application_name": application_name,
+        },
     )
 
 

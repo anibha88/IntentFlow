@@ -17,8 +17,11 @@ import threading
 import time
 from types import FrameType
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from insuredocs.config import ConfigError, Settings, load_runtime_config, load_settings
 from insuredocs.db.engine import create_db_engine, database_is_reachable
+from insuredocs.db.roles import UnsafeDatabaseRoleError, require_safe_application_role
 from insuredocs.telemetry import configure_logging, create_telemetry
 
 logger = logging.getLogger(__name__)
@@ -38,7 +41,17 @@ def heartbeat_is_fresh(settings: Settings, now: float | None = None) -> bool:
 
 
 def run_worker(settings: Settings, stop: threading.Event) -> None:
-    """Check the database and write heartbeats until ``stop`` is set."""
+    """Check the database and write heartbeats until ``stop`` is set.
+
+    Raises :class:`~insuredocs.db.roles.UnsafeDatabaseRoleError` before doing any work if the
+    configured database role could alter audit history.
+    """
+    engine = create_db_engine(settings, application_name=f"{settings.otel_service_name}-worker")
+    try:
+        require_safe_application_role(engine)
+    except BaseException:
+        engine.dispose()
+        raise
     telemetry = create_telemetry(
         f"{settings.otel_service_name}-worker",
         str(settings.otel_exporter_otlp_endpoint) if settings.otel_exporter_otlp_endpoint else None,
@@ -46,7 +59,6 @@ def run_worker(settings: Settings, stop: threading.Event) -> None:
     checks = telemetry.meter.create_counter(
         "insuredocs.worker.db_checks", description="Worker database checks by outcome."
     )
-    engine = create_db_engine(settings)
     logger.info("worker started", extra={"event": "startup", "component": "worker"})
     try:
         while not stop.is_set():
@@ -88,7 +100,18 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
-    run_worker(settings, stop)
+    try:
+        run_worker(settings, stop)
+    except UnsafeDatabaseRoleError as exc:
+        logger.error("unsafe database role", extra={"event": "startup", "outcome": "failed"})
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    except SQLAlchemyError as exc:
+        logger.error(
+            "database role check failed",
+            extra={"event": "startup", "outcome": "failed", "error_type": type(exc).__name__},
+        )
+        return 1
     return 0
 
 

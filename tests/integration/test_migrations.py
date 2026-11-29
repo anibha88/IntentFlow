@@ -8,7 +8,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, inspect, text
 
-from insuredocs.config import Settings, load_settings
+from insuredocs.config import Settings
 from insuredocs.db.migrate import alembic_config, main
 from insuredocs.db.models import TENANT_SCOPED_TABLES, Base
 
@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "document_version",
     "block",
     "chunk",
+    "chunk_block",
     "relation",
     "ingestion_event",
     "audit_event",
@@ -35,26 +36,32 @@ def _tables(engine: Engine) -> set[str]:
     return set(inspect(engine).get_table_names())
 
 
-def _audit_function_exists(engine: Engine) -> bool:
+def _functions(engine: Engine) -> set[str]:
     with engine.connect() as connection:
-        found = connection.execute(
-            text("SELECT 1 FROM pg_proc WHERE proname = 'audit_event_reject_change'")
-        ).first()
-    return found is not None
+        names = connection.execute(
+            text(
+                "SELECT proname FROM pg_proc WHERE proname IN "
+                "('audit_event_reject_change', 'chunk_require_blocks')"
+            )
+        ).scalars()
+        return set(names)
 
 
-def test_upgrade_downgrade_upgrade(settings: Settings, migrated: Engine) -> None:
-    config = alembic_config(settings.database_url())
+MIGRATION_FUNCTIONS = {"audit_event_reject_change", "chunk_require_blocks"}
+
+
+def test_upgrade_downgrade_upgrade(migrator_settings: Settings, migrated: Engine) -> None:
+    config = alembic_config(migrator_settings.database_url())
     assert _tables(migrated) == EXPECTED_TABLES
-    assert _audit_function_exists(migrated)
+    assert _functions(migrated) == MIGRATION_FUNCTIONS
 
     command.downgrade(config, "base")
     assert _tables(migrated) == {"alembic_version"}
-    assert not _audit_function_exists(migrated)
+    assert _functions(migrated) == set()
 
     command.upgrade(config, "head")
     assert _tables(migrated) == EXPECTED_TABLES
-    assert _audit_function_exists(migrated)
+    assert _functions(migrated) == MIGRATION_FUNCTIONS
 
 
 def test_models_match_migrated_schema(migrated: Engine) -> None:
@@ -75,9 +82,73 @@ def test_tenant_id_not_null_in_database(migrated: Engine) -> None:
 
 
 def test_migrate_cli_check_passes_at_head(
-    migrated: Engine, monkeypatch: pytest.MonkeyPatch
+    migrated: Engine, migrator_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "insuredocs.db.migrate.load_settings", lambda: load_settings(secrets_dir=None)
-    )
+    monkeypatch.setattr("insuredocs.db.migrate.load_settings", lambda: migrator_settings)
     assert main(["check"]) == 0
+
+
+def test_0002_moves_block_arrays_into_chunk_block_and_back(
+    migrator_settings: Settings, migrated: Engine
+) -> None:
+    """Data written under 0001 survives the upgrade and the downgrade, in block order."""
+    config = alembic_config(migrator_settings.database_url())
+    command.downgrade(config, "0001")
+    try:
+        with migrated.begin() as connection:
+            ids = connection.execute(
+                text(
+                    """
+                    WITH t AS (INSERT INTO tenant (name, synthetic) VALUES ('m', true)
+                               RETURNING id),
+                         c AS (INSERT INTO collection (tenant_id, name, visibility)
+                               SELECT id, 'c', 'private' FROM t RETURNING id, tenant_id),
+                         d AS (INSERT INTO document (tenant_id, collection_id, doc_type, title)
+                               SELECT tenant_id, id, 'circular', 'd' FROM c
+                               RETURNING id, tenant_id),
+                         v AS (INSERT INTO document_version (tenant_id, document_id, content_hash)
+                               SELECT tenant_id, id, repeat('f', 64) FROM d
+                               RETURNING id, tenant_id)
+                    SELECT v.id, v.tenant_id FROM v
+                    """
+                )
+            ).one()
+            version_id, tenant_id = ids
+            blocks = [
+                connection.execute(
+                    text(
+                        "INSERT INTO block (tenant_id, version_id, kind, ordinal, page_start, "
+                        "page_end, text) VALUES (:t, :v, 'paragraph', :o, 1, 1, 'x') "
+                        "RETURNING id"
+                    ),
+                    {"t": tenant_id, "v": version_id, "o": ordinal},
+                ).scalar_one()
+                for ordinal in (0, 1, 2)
+            ]
+            # Array out of reading order, with a duplicate: both must be normalised.
+            stored = [blocks[2], blocks[0], blocks[2]]
+            chunk_id = connection.execute(
+                text(
+                    "INSERT INTO chunk (tenant_id, version_id, block_ids, text, "
+                    "context_prefix, token_count) VALUES (:t, :v, :b, 'x', 'p', 1) "
+                    "RETURNING id"
+                ),
+                {"t": tenant_id, "v": version_id, "b": stored},
+            ).scalar_one()
+
+        command.upgrade(config, "0002")
+        with migrated.connect() as connection:
+            members = connection.execute(
+                text("SELECT block_id FROM chunk_block WHERE chunk_id = :c"), {"c": chunk_id}
+            ).scalars()
+            assert set(members) == {blocks[0], blocks[2]}
+
+        command.downgrade(config, "0001")
+        with migrated.connect() as connection:
+            restored = connection.execute(
+                text("SELECT block_ids FROM chunk WHERE id = :c"), {"c": chunk_id}
+            ).scalar_one()
+        assert restored == [blocks[0], blocks[2]]  # ordered by block.ordinal
+    finally:
+        command.downgrade(config, "base")
+        command.upgrade(config, "head")

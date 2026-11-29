@@ -302,6 +302,43 @@ class Settings(BaseSettings):
         )
 
 
+class BootstrapSecrets(BaseSettings):
+    """Passwords for the roles created by ``insuredocs-db-bootstrap`` (spec S16.3).
+
+    Read from the Docker secrets ``insuredocs_migrator_password`` and
+    ``insuredocs_app_password`` (or ``INSUREDOCS_MIGRATOR_PASSWORD`` /
+    ``INSUREDOCS_APP_PASSWORD``). No defaults. Only the bootstrap job loads these.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="INSUREDOCS_",
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+        env_ignore_empty=True,
+    )
+
+    migrator_password: SecretStr
+    app_password: SecretStr
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if self.migrator_password.get_secret_value() == self.app_password.get_secret_value():
+            msg = "migrator and app passwords must differ"
+            raise ValueError(msg)
+        return self
+
+
+def load_bootstrap_secrets(secrets_dir: Path | None = DOCKER_SECRETS_DIR) -> BootstrapSecrets:
+    """Build :class:`BootstrapSecrets`, converting failures into :class:`ConfigError`."""
+    secrets = str(secrets_dir) if secrets_dir is not None and secrets_dir.is_dir() else None
+    try:
+        return BootstrapSecrets(_secrets_dir=secrets)
+    except ValidationError as exc:
+        msg = f"invalid bootstrap secrets: {_validation_summary(exc)}"
+        raise ConfigError(msg) from exc
+
+
 def load_settings(secrets_dir: Path | None = DOCKER_SECRETS_DIR, **overrides: Any) -> Settings:
     """Build :class:`Settings`, converting validation failures into :class:`ConfigError`.
 

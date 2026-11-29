@@ -57,6 +57,10 @@ Retrieval evaluation (G6) and performance benchmarks (G7) start in S1 and S6.
   text, prompts, query text or secrets. Ruff rejects f-strings in log calls.
 - **Telemetry attributes:** route templates and identifiers only; never raw paths, query
   strings or content.
+- **Database roles:** migrations run as `insuredocs_migrator` (the owner); the API and
+  worker run as `insuredocs_app` and refuse to start with more privilege. A migration
+  that adds a table must grant `insuredocs_app` exactly the privileges it needs and
+  update `EXPECTED_APP_GRANTS` in `tests/integration/test_roles.py`.
 - **Database:** every schema change is a new Alembic migration, reviewed by hand (use
   autogenerate only as a draft), with a working downgrade. Update `docs/data-model.md`;
   tests check that it matches the models.

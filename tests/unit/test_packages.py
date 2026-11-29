@@ -20,6 +20,8 @@ PACKAGES = [
     "insuredocs.db.models",
     "insuredocs.db.engine",
     "insuredocs.db.migrate",
+    "insuredocs.db.roles",
+    "insuredocs.db.bootstrap",
     "insuredocs.telemetry",
     "insuredocs.config",
     "insuredocs.worker",

@@ -1,7 +1,7 @@
 # Data model
 
-Implements spec §4 (plan FND-05). Source of truth: migration
-`insuredocs/db/migrations/versions/0001_core_data_model.py`. The SQLAlchemy models in
+Implements spec §4 (plan FND-05). Source of truth: the migrations in
+`insuredocs/db/migrations/versions/` (`0001_core_data_model.py`, `0002_chunk_block.py`). The SQLAlchemy models in
 `insuredocs/db/models.py` must match it; `tests/integration/test_migrations.py` compares
 them with a migrated database. `tests/unit/test_data_model_doc.py` checks that every
 table and column below exists in the models, and the reverse.
@@ -15,7 +15,7 @@ table and column below exists in the models, and the reverse.
 | Tenant consistency | Children reference parents with composite foreign keys `(parent_id, tenant_id)`, so a row cannot point at a parent in another tenant. | Defence in depth for spec §12 |
 | Enumerations | `text` columns with named `CHECK` constraints (`ck_<table>_<name>`). Adding a value is a migration that replaces one constraint. | Spec §4 says the enumerations are extendable |
 | Deletion | All foreign keys are `ON DELETE RESTRICT`. Nothing is removed by cascade. | Spec §6.2: versions are never overwritten |
-| Audit | `audit_event` rejects `UPDATE`, `DELETE` and `TRUNCATE` through triggers that apply to every role, including the table owner. | Spec §12.5, plan FND-05 |
+| Audit | The application role has only `SELECT, INSERT` on `audit_event` (migration 0003) and is neither superuser nor owner. Triggers also reject `UPDATE`, `DELETE` and `TRUNCATE`, as a second layer: the owner can disable them and a superuser can skip them. See "Roles and privileges". | Spec §12.5, plan FND-05, ADR-0001 |
 | Timestamps | `timestamptz`; `created_at` defaults to `now()`. | |
 | Versioning | `pipeline_version` on versions, blocks, chunks and ingestion events; `index_schema_version` and `embedding_model_version` on chunks. | Plan FND-05, spec §17.2 |
 
@@ -132,7 +132,6 @@ The logical document (spec §4; intent OQ8 default: one version = one logical do
 | id | uuid | PK |
 | tenant_id | uuid | FK tenant |
 | version_id | uuid | FK `(version_id, tenant_id)` → document_version |
-| block_ids | uuid[] | At least one. Array elements are not foreign keys (spec §4 field); see ADR-0001 |
 | text | text | |
 | context_prefix | text | |
 | token_count | integer | ≥ 0 |
@@ -140,6 +139,27 @@ The logical document (spec §4; intent OQ8 default: one version = one logical do
 | pipeline_version | text | |
 | index_schema_version | text | |
 | created_at | timestamptz | |
+
+The spec §4 field `block_ids` is stored as rows of `chunk_block` (below), so each member
+block is a checked foreign key. A chunk must contain at least one block: deferred
+constraint triggers `chunk_has_blocks` (on `chunk`) and `chunk_block_keeps_chunk_nonempty`
+(on `chunk_block`) reject, at commit, any chunk that exists without members.
+
+### chunk_block
+Membership of blocks in chunks (migration 0002). Primary key `(chunk_id, block_id)`: a
+block appears at most once per chunk.
+
+| Column | Type | Notes |
+|---|---|---|
+| chunk_id | uuid | FK `(chunk_id, version_id, tenant_id)` → chunk |
+| block_id | uuid | FK `(block_id, version_id, tenant_id)` → block; indexed |
+| tenant_id | uuid | FK tenant |
+| version_id | uuid | Shared by both foreign keys, so chunk and block are in the same version and tenant |
+
+Order of blocks within a chunk is `block.ordinal`; no position is stored, because a chunk
+is made of whole blocks of one version in reading order (spec §7.5). Other chunking rules
+(no section crossing, contiguity, size) are pipeline invariants tested in plan EXT-04,
+not database constraints.
 
 ### relation
 | Column | Type | Notes |
@@ -188,9 +208,24 @@ Append-only (spec §12.5).
 | trace_id | text | |
 | created_at | timestamptz | |
 
+## Roles and privileges
+
+Created by `insuredocs-db-bootstrap` (`insuredocs/db/roles.py`); table grants by
+migration 0003. Full rationale and residual risk: ADR-0001, "Audit event security model".
+
+| Role | Superuser | Owns | Table privileges |
+|---|---|---|---|
+| `postgres` | Yes (bootstrap only) | Database | All |
+| `insuredocs_migrator` | No | Schema `public`, all tables, triggers, functions | All, as owner |
+| `insuredocs_app` | No | Nothing | `audit_event`: `SELECT, INSERT`. Every other table above: `SELECT, INSERT, UPDATE, DELETE`. `alembic_version`: none. Never `TRUNCATE`, `TRIGGER`, `REFERENCES`. |
+
+`PUBLIC` has no access to the database, schema or tables. New tables get no application
+access until a migration grants it; `tests/integration/test_roles.py` fails if a table
+has no recorded grant decision.
+
 ## Not in this migration
 
 - Restricted-document allow-lists (spec §12.1) arrive with plan AUZ-02.
 - Multiple source records per version (spec §5.2) arrive with plan ING-02.
-- Indexes beyond primary keys and unique constraints are added when query patterns
-  exist (S1 onward), based on measured plans.
+- Indexes beyond primary keys, unique constraints and `ix_chunk_block_block_id` are
+  added when query patterns exist (S1 onward), based on measured plans.
