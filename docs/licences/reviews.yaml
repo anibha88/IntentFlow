@@ -16,4 +16,19 @@
 #     decision: approved                 # approved | rejected
 #     conclusion: >-                     # why, and any obligations the product must meet
 #       Reasoning and obligations.
-reviews: []
+Package: certifi
+Version: 2026.11.20
+License: MPL-2.0
+
+Decision: Approved for use as an unmodified
+third-party runtime dependency.
+
+Conditions:
+- Preserve upstream copyright and licence notices.
+- Make the corresponding source available as
+  required by MPL-2.0 when distributing it.
+- Re-review if the package is modified or
+  distribution circumstances change.
+
+Reviewer: Nithin Bharadhwaj	
+Date: 30-11-2026
